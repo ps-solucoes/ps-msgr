@@ -1,0 +1,10 @@
+[r1 stress: 1 writer, 8 waiter processes, 20 s]
+  publishes 24310 (event found 12276, not found 12034, other errors 0)
+  waiter sleeps 80822, aborted before sleeping 8803, values seen 89645
+  LOST WAKE-UPS (1 s slice expired with notify moved) 0, idle timeouts 0, spurious 0
+  publish -> waiter returns from wait          n=32768 min=-894.8 med=106.8 p99=486.4 max=1017.7 us
+[r1 stress: 1 writer, 8 waiter processes, 20 s]
+  publishes 21594 (event found 10136, not found 11458, other errors 0)
+  waiter sleeps 67989, aborted before sleeping 7137, values seen 75136
+  LOST WAKE-UPS (1 s slice expired with notify moved) 0, idle timeouts 0, spurious 0
+  publish -> waiter returns from wait          n=32768 min=-1234.4 med=106.2 p99=961.5 max=12377.6 us

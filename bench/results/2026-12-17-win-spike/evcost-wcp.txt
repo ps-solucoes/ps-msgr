@@ -1,0 +1,31 @@
+[event costs, session 0]
+  format name only                                        751.7 ns/op
+  OpenEventW miss (Global\), incl. format; err=2         4030.7 ns/op
+  OpenEventW miss (Local\), incl. format; err=2          3922.5 ns/op
+  CreateEventW in Global\ from this session: ok (err 0)
+  OpenEventW hit + SetEvent + CloseHandle (Global\)      5270.7 ns/op
+  SetEvent on held handle (bare syscall baseline)         487.8 ns/op
+  CreateEventW new name + CloseHandle (waiter side)     13191.9 ns/op
+[clocks]
+  QueryPerformanceCounter                                  64.1 ns/op
+  QueryUnbiasedInterruptTimePrecise                        78.1 ns/op
+  QueryInterruptTimePrecise                                76.3 ns/op
+  GetSystemTimePreciseAsFileTime                           71.3 ns/op
+  QPC frequency 10000000 Hz
+[wait completion packets] exports: create=00007FFDBA637E10 associate=00007FFDBA637610 cancel=00007FFDBA6376B0
+    NtCreateWaitCompletionPacket: 0x00000000
+    associate with SIGNALED event: 0x00000000 AlreadySignaled=1
+    dequeue (0 ms):                                packet=yes key=1 err=0 (8 us)
+    re-associate same packet, unsignaled: 0x00000000 AlreadySignaled=0
+    dequeue (0 ms) before signal:                  packet=no key=0 err=258 (2 us)
+    dequeue (2 s), event set after 50 ms:          packet=yes key=2 err=0 (64993 us)
+    associate again: 0x00000000
+    associate while already associated: 0xc00000ef
+    cancel while waiting (RemoveSignaledPacket=FALSE): 0x00000000
+    dequeue after cancel + signal:                 packet=no key=0 err=258 (60932 us)
+    cancel after signal, packet queued (FALSE): 0x00000103
+    cancel after signal, packet queued (TRUE):  0x00000000
+    dequeue after cancel(TRUE):                    packet=no key=0 err=258 (60793 us)
+    associate after cancel: 0x00000000
+    dequeue after closing the associated event:    packet=no key=0 err=258 (62468 us)
+    kick via PostQueuedCompletionStatus:           packet=yes key=99 err=0 (1 us)

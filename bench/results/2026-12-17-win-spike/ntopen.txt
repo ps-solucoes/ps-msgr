@@ -1,0 +1,6 @@
+[ntopen] NtOpenDirectoryObject(\BaseNamedObjects): 0x00000000
+  hand-rolled hex formatting                                8.5 ns/op
+  NtOpenEvent miss, dir handle, incl. format; st=0xc0000034   1752.1 ns/op
+  NtOpenEvent hit + SetEvent + NtClose                   2868.5 ns/op
+  OpenEventW miss, constant name (no formatting)         2480.3 ns/op
+  NtClose(invalid) (cheapest failing syscall)             423.5 ns/op

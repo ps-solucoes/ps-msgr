@@ -1,0 +1,17 @@
+[liveness probe, lock file of 0 bytes]
+    other process holds lock, GENERIC_READ:  ReadFile byte0: ok=0 err=33 read=0 | shared LockFileEx: ok=0 err=33
+    no holder, GENERIC_READ:                 ReadFile byte0: ok=0 err=38 read=0 | shared LockFileEx: ok=1 err=0
+    same process, other handle holds lock:   ReadFile byte0: ok=0 err=33 read=0 | shared LockFileEx: ok=0 err=33
+    same process, second exclusive lock: ok=0 err=33
+[liveness probe, lock file of 64 KiB]
+    other process holds lock, GENERIC_READ:  ReadFile byte0: ok=0 err=33 read=0 | shared LockFileEx: ok=0 err=33
+    no holder, GENERIC_READ:                 ReadFile byte0: ok=1 err=0 read=1 | shared LockFileEx: ok=1 err=0
+    same process, other handle holds lock:   ReadFile byte0: ok=0 err=33 read=0 | shared LockFileEx: ok=0 err=33
+    same process, second exclusive lock: ok=0 err=33
+[lock release latency]
+  TerminateProcess: 200/200 kills released the lock within 30 s; lock free before process signaled: 200
+  TerminateProcess -> lock acquirable          n=200 min=365.2 med=1272.1 p99=6430.4 max=7028.4 us
+  TerminateProcess -> process handle signaled  n=200 min=743.5 med=2354.9 p99=8300.2 max=8524.1 us
+  crash (access violation): 10/10 kills released the lock within 30 s; lock free before process signaled: 10
+  crash -> lock acquirable                     n=10 min=1776804.0 med=2388722.2 p99=2712354.7 max=2712354.7 us
+  crash -> process handle signaled             n=10 min=1777694.4 med=2390267.1 p99=2714050.1 max=2714050.1 us

@@ -2,17 +2,21 @@
 
 Status: **final**.
 
-The bindings are thin wrappers over `libpsmsgr.so.1`. They MUST NOT access
+The bindings are thin wrappers over `libpsmsgr` (`libpsmsgr.so.1`;
+`psmsgr-1.dll` on Windows). They MUST NOT access
 the channel files directly and MUST NOT reimplement any part of
 [state-channel.md](state-channel.md). What they add is idiomatic types,
 error mapping, and buffer management.
 
+The C# binding runs on Linux and on Windows (x64, state-channel.md §9).
+Python and Go are Linux-only for now.
+
 The rules that apply to all of them (Go differs where its section says so):
 
 - Load `libpsmsgr.so.1` by SONAME, not `libpsmsgr.so`: the unversioned
-  symlink only exists in dev packages. Honor an override path in the
-  environment variable `PSMSGR_LIBRARY`. (Go links the library at build
-  time instead.)
+  symlink only exists in dev packages. On Windows, load `psmsgr-1.dll`.
+  Honor an override path in the environment variable `PSMSGR_LIBRARY`.
+  (Go links the library at build time instead.)
 - At load time, check `psmsgr_version()`: same major version, and at least
   the minimum minor version the binding needs. Fail loudly otherwise.
 - A reader owns one receive buffer of `capacity` bytes (Python and C#; Go
@@ -215,9 +219,10 @@ Payload encoding is up to the application: `struct`, `ctypes.Structure`,
 
 ## C# — `PsMsgr`
 
-- Target framework: **`netstandard2.1`** only. That one build runs on
-  .NET Core 3.x / .NET 5+ and can be compiled into Native AOT apps. No
-  package dependencies.
+- Target frameworks: **`netstandard2.1`** and **`net10.0`** (the current
+  LTS). The `netstandard2.1` build runs on .NET Core 3.x / .NET 5+ on Linux;
+  `net10.0` apps get the `net10.0` build, which also runs on Windows. Both
+  can be compiled into Native AOT apps. No package dependencies.
   - Built with `LangVersion` `latest`, `Nullable` `enable`,
     `AllowUnsafeBlocks` and `TreatWarningsAsErrors`.
   - Compiler attributes that `netstandard2.1` lacks (`IsExternalInit` for
@@ -251,7 +256,8 @@ Rules that keep it that way:
 - **Static linking (MAY):** an AOT app can link `libpsmsgr.a` into its
   executable with `<DirectPInvoke Include="libpsmsgr.so.1" />` and
   `<NativeLibrary Include="…/libpsmsgr.a" />`, so no `.so` needs deploying on
-  the device.
+  the device. On Windows this is not supported: `psmsgr-1.dll` ships next to
+  the executable, which publishing does from the NuGet package.
 
 ### Native interop
 
@@ -284,9 +290,16 @@ Rules that keep it that way:
     `describe`, `unlink`, `waitset_open`, `waitset_wait`) use
     `SetLastError = true`. `errno` is read with
     `Marshal.GetLastWin32Error()`, which works on Unix and in AOT, and its
-    text comes from libc's XSI `strerror_r` (`__xpg_strerror_r`).
-- `PSMSGR_LIBRARY` override: `NativeLibrary` isn't available on
-  `netstandard2.1`. The static
+    text comes from libc's XSI `strerror_r` (`__xpg_strerror_r`). On
+    Windows the library also stores `errno` as the last-error value
+    (c-api.md), so the same call reads it; its text comes from the UCRT's
+    `strerror_s` (`ucrtbase.dll`).
+- `PSMSGR_LIBRARY` override, and the name on Windows: the static
+  constructor of the `net10.0` build's interop class registers a
+  `NativeLibrary.SetDllImportResolver` for `libpsmsgr.so.1`,
+  which loads `$PSMSGR_LIBRARY` if set, else `psmsgr-1.dll` on Windows,
+  else leaves the default search to the runtime. `NativeLibrary` isn't
+  available on `netstandard2.1`, which runs on Linux only: there the static
   constructor of the interop class calls
   `dlopen($PSMSGR_LIBRARY, RTLD_NOW | RTLD_GLOBAL)` through
   `[DllImport("libdl.so.2")]` when the variable is set. glibc reuses an
@@ -300,9 +313,11 @@ Rules that keep it that way:
   whose inner exception is a `DllNotFoundException` naming the library and
   the loader's error (a missing library, or a missing `psmsgr_version`), or
   a `PsMsgrException` with code `NotSup` for an incompatible version.
-- The NuGet package MAY bundle `runtimes/linux-arm/native/libpsmsgr.so.1` and
+- The NuGet package bundles `runtimes/win-x64/native/psmsgr-1.dll`, the
+  library release current when the package is built: Windows has no system
+  copy. It MAY bundle `runtimes/linux-arm/native/libpsmsgr.so.1` and
   `runtimes/linux-x64/native/libpsmsgr.so.1` (for development). It doesn't
-  yet: the library comes from the system.
+  yet: on Linux the library comes from the system.
 
 ```csharp
 namespace PsMsgr;
@@ -433,7 +448,7 @@ public enum PsMsgrError { Inval = -1, Sys = -2, NoData = -3, TooSmall = -4, TooB
     they keep none of its `AsyncLocal` values (an `Activity`, a logging
     scope) reachable.
   - Where `psmsgr_waitset_open` returns `NOTSUP` (Linux < 5.16,
-    qemu-user), each `WaitAsync` runs `Wait` on a background thread
+    qemu-user, Windows), each `WaitAsync` runs `Wait` on a background thread
     instead, so a cancellation or `Dispose` takes effect within 100 ms.
     The threads are shared and reused: a wait takes the most recently
     idle one, or starts a new one if none is idle. A thread becomes idle

@@ -1,0 +1,52 @@
+[rename-aside, holder maps read-write]
+    rename mapped file aside (POSIX):           0
+    rename back:                                 0
+    holder(rw): view after ops: first='A' last='A', wrote ok
+[rename-aside, holder maps read-only]
+    rename mapped file aside (POSIX):           0
+    rename back:                                 0
+    holder(ro): view after ops: first='A' last='A'
+[replace-posix, holder maps read-write]
+    rename tmp over mapped file (POSIX|REPLACE): 0, path now reads 'B'
+    holder(rw): view after ops: first='A' last='A', wrote ok
+    after holder exit: aside listed: no
+[replace-posix, holder maps read-only]
+    rename tmp over mapped file (POSIX|REPLACE): 0, path now reads 'B'
+    holder(ro): view after ops: first='A' last='A'
+    after holder exit: aside listed: no
+[replace-legacy, holder maps read-write]
+    rename tmp over mapped file (legacy):        0
+    MoveFileEx(REPLACE_EXISTING):                2
+    holder(rw): view after ops: first='A' last='A', wrote ok
+[replace-legacy, holder maps read-only]
+    rename tmp over mapped file (legacy):        0
+    MoveFileEx(REPLACE_EXISTING):                2
+    holder(ro): view after ops: first='A' last='A'
+[aside+in+delete, holder maps read-write]
+    1 rename aside (POSIX):                      0
+    2 rename tmp in (POSIX, no replace):         0, path now reads 'B'
+    3 POSIX delete of the aside file:            0, aside still listed: no
+    holder(rw): view after ops: first='A' last='A', wrote ok
+    after holder exit: aside listed: no
+[aside+in+delete, holder maps read-only]
+    1 rename aside (POSIX):                      0
+    2 rename tmp in (POSIX, no replace):         0, path now reads 'B'
+    3 POSIX delete of the aside file:            0, aside still listed: no
+    holder(ro): view after ops: first='A' last='A'
+    after holder exit: aside listed: no
+[delete, holder maps read-write]
+    POSIX delete of mapped file:                 0, still listed: no
+    DeleteFileW of mapped file:                  2
+    holder(rw): view after ops: first='A' last='A', wrote ok
+    after holder exit: file listed: no
+[delete, holder maps read-only]
+    POSIX delete of mapped file:                 0, still listed: no
+    DeleteFileW of mapped file:                  2
+    holder(ro): view after ops: first='A' last='A'
+    after holder exit: file listed: no
+[truncate, holder maps read-write]
+    truncate mapped file to 0:                   1224
+    holder(rw): view after ops: first='A' last='A', wrote ok
+[truncate, holder maps read-only]
+    truncate mapped file to 0:                   1224
+    holder(ro): view after ops: first='A' last='A'

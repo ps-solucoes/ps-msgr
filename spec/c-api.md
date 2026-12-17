@@ -9,28 +9,39 @@ Status: **final**. Protocol semantics are defined in
 - Every function that can fail returns `int`: `PSMSGR_OK` (0) or a negative
   `PSMSGR_E_*` code. When the code is `PSMSGR_E_SYS`, `errno` holds the error
   from the failing system call.
+  - On Windows the library maps the Win32 error to an `errno` value (as the
+    UCRT's `_dosmaperr` does, plus `ELOOP` for a reparse point) and stores
+    that value both in the UCRT's `errno` and with `SetLastError`, so that
+    callers that can only read the last-error value (C#'s `SetLastError`
+    P/Invoke) get it too. The Win32 code itself is not part of the API.
 - Handles are opaque. A handle is **not** thread-safe: synchronize externally
   or use one handle per thread. Different handles are independent, including
   handles to the same channel. The one exception is a waitset's `add`,
   `remove` and `wake`, which any thread may call.
 - Handles are not valid in a `fork()`ed child. All descriptors are
-  `O_CLOEXEC`.
+  `O_CLOEXEC`; on Windows, no handle is inheritable.
 - Nothing allocates or takes a lock on the hot path (`publish`,
   `begin`/`commit`, `read`, `peek`). All allocation happens in `*_open`.
 - `read` and `peek` make no syscalls while attached. `publish`/`commit`
   make at most two: the notify wake, and `clock_gettime` where the vDSO
   can't serve it (always on the AM335x, about 1.3 µs; see
-  state-channel.md §8).
+  state-channel.md §8). On Windows they make one when nobody waits (the
+  event lookup) and three when someone does, and none on a `NO_NOTIFY`
+  channel; the clock needs no syscall there (state-channel.md §9.5, §9.6).
 - The library never writes to stdout/stderr, never installs signal handlers,
   never calls `exit`/`abort`, never creates threads, and keeps no global
   mutable state apart from handles.
 - Only the `PSMSGR_API` functions are exported (`-fvisibility=hidden`, an
   export macro, and a version script, `src/libpsmsgr.map`, that lists each
-  one). Functions released in 1.0 have version `PSMSGR_1`. Functions added
-  in 1.x go in a new node `PSMSGR_1.<minor>`, which inherits from the
-  previous node: 1.1 added `PSMSGR_1.1`, the waitset. Released nodes never
-  change. Removing or changing an exported function is an ABI break and
-  bumps the SONAME.
+  one). On Windows the export macro is `__declspec(dllexport)` while
+  building the DLL and `__declspec(dllimport)` for its users (nothing when
+  `PSMSGR_STATIC` is defined), and a module-definition file generated from
+  `src/libpsmsgr.map` lists the exports: PE has no symbol versions, so there
+  the export list is the ABI. Functions released in 1.0 have version
+  `PSMSGR_1`. Functions added in 1.x go in a new node `PSMSGR_1.<minor>`,
+  which inherits from the previous node: 1.1 added `PSMSGR_1.1`, the
+  waitset. Released nodes never change. Removing or changing an exported
+  function is an ABI break and bumps the SONAME (and the DLL name).
 - ABI extensibility: structs passed *in* start with `struct_size`, the size
   of the caller's struct. The library reads only the fields that size covers
   and that it knows. Their `*_init` function is `static inline` in the
@@ -62,7 +73,8 @@ uint32_t    psmsgr_version(void);
 /* Static, never NULL. Unknown codes yield "unknown error". */
 const char *psmsgr_strerror(int code);
 
-/* CLOCK_MONOTONIC in nanoseconds: the clock used for timestamp_ns. */
+/* CLOCK_MONOTONIC in nanoseconds: the clock used for timestamp_ns. On Windows,
+ * QueryUnbiasedInterruptTimePrecise in nanoseconds (state-channel.md §9.6). */
 uint64_t    psmsgr_now_ns(void);
 
 enum {
@@ -75,11 +87,11 @@ enum {
     PSMSGR_E_TOOBIG        =  -5,  /* payload over capacity, or waitset full  */
     PSMSGR_E_BUSY          =  -6,  /* read retries exhausted; transient, retry */
     PSMSGR_E_TIMEOUT       =  -7,
-    PSMSGR_E_INTR          =  -8,  /* wait interrupted by a signal            */
+    PSMSGR_E_INTR          =  -8,  /* wait interrupted by a signal; not on Windows */
     PSMSGR_E_WRITER_EXISTS =  -9,  /* another writer holds the channel        */
     PSMSGR_E_MISMATCH      = -10,  /* existing channel has other geometry     */
     PSMSGR_E_FORMAT        = -11,  /* bad magic/version/size, corrupt file    */
-    PSMSGR_E_NOTSUP        = -12,  /* NO_NOTIFY channel; no futex_waitv       */
+    PSMSGR_E_NOTSUP        = -12,  /* NO_NOTIFY channel; no futex_waitv; waitset on Windows */
     PSMSGR_E_STATE         = -13,  /* call not valid now, e.g. commit w/o begin */
 };
 ```
@@ -106,9 +118,9 @@ typedef struct psmsgr_state_options {
     uint32_t    capacity;      /* max payload bytes, 0 .. PSMSGR_STATE_MAX_CAPACITY */
     uint32_t    slot_count;    /* 2 .. 16; default PSMSGR_STATE_DEFAULT_SLOTS */
     uint32_t    payload_type;  /* application tag; default 0 */
-    uint32_t    mode;          /* file mode; default 0644 */
+    uint32_t    mode;          /* file mode; default 0644; ignored on Windows */
     uint32_t    flags;         /* PSMSGR_STATE_* */
-    const char *dir;           /* NULL: $PSMSGR_DIR, else /dev/shm */
+    const char *dir;           /* NULL: $PSMSGR_DIR, else /dev/shm (Windows: else INVAL) */
 } psmsgr_state_options;
 
 enum {
@@ -180,7 +192,8 @@ uint32_t psmsgr_state_writer_capacity(const psmsgr_state_writer *w);
 
 ```c
 /* Always succeeds for a valid name; attaches lazily (state-channel.md §6.1).
- * dir: NULL -> $PSMSGR_DIR, else /dev/shm. Errors: INVAL, SYS (ENOMEM). */
+ * dir: NULL -> $PSMSGR_DIR, else /dev/shm; on Windows, else INVAL.
+ * Errors: INVAL, SYS (ENOMEM). */
 int  psmsgr_state_reader_open(const char *name, const char *dir,
                               psmsgr_state_reader **out);
 void psmsgr_state_reader_close(psmsgr_state_reader *r);
@@ -233,8 +246,8 @@ Added in 1.1. A waitset lets one thread wait for many readers at once
 blocked thread instead of one per reader. The library creates no thread:
 the caller dedicates one to `wait` and hands its events to the loop; other
 threads add and remove readers. It needs `futex_waitv` (Linux 5.16). Where
-that is missing, `open` returns `NOTSUP` and callers keep a thread per
-reader in `psmsgr_state_wait`.
+that is missing, and on Windows (state-channel.md §9.8), `open` returns
+`NOTSUP` and callers keep a thread per reader in `psmsgr_state_wait`.
 
 ```c
 /* Readers per waitset: futex_waitv takes 128 futexes, one is the set's own. */
@@ -253,7 +266,7 @@ typedef struct psmsgr_waitset_event {
 } psmsgr_waitset_event;   /* 24 bytes */
 
 /* Creates an empty waitset. NOTSUP without futex_waitv: Linux < 5.16,
- * qemu-user, or a seccomp filter that returns ENOSYS or EPERM.
+ * qemu-user, or a seccomp filter that returns ENOSYS or EPERM; and on Windows.
  * Errors: INVAL, NOTSUP, SYS (ENOMEM). */
 int  psmsgr_waitset_open(psmsgr_waitset **out);
 
@@ -353,7 +366,8 @@ for (;;) {
 its slots (seq, generation, age, length), writer liveness and, optionally,
 a hexdump of the latest payload. It is built on the public API plus a
 read-only raw header view, and it is shipped in `psmsgr-tools` for
-debugging on the target.
+debugging on the target. On Windows it is `psmsgr-dump.exe`, in the
+release zip (build-and-test.md), and `--watch` exits 0 on Ctrl+C.
 
 - **Raw view.** The data file is opened `O_RDONLY | O_NOFOLLOW` and read
   with `pread`, never written. The header passes the attach checks of

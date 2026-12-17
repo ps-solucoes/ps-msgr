@@ -1,0 +1,5 @@
+idle               618,7 KB/s written to C: over 60 s
+map                283,4 KB/s written to C: over 60 s
+idle               531,7 KB/s written to C: over 60 s
+map-temporary      316,1 KB/s written to C: over 60 s
+idle               542,3 KB/s written to C: over 60 s
