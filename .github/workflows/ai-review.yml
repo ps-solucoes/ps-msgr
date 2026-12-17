@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+name: AI review
+
+# PR-Agent on DeepSeek; the workflow itself lives in ps-solucoes/ai-review. Guidance: .pr_agent.toml.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+# A newer push supersedes a review still running on the last one. A comment's run is a group of its own: in a
+# shared one, a later comment would cancel a command still waiting to start.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # PR-Agent acts on a comment only when it is a command (/review, /improve): any other comment would start a
+    # runner for nothing.
+    if: github.event_name == 'pull_request' || startsWith(github.event.comment.body, '/')
+    uses: ps-solucoes/ai-review/.github/workflows/pr-review.yml@v1
+    with:
+      runs-on: ubuntu-24.04
+    secrets:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
