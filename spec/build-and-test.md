@@ -121,6 +121,8 @@ the same image.
 | `release` | host | `RelWithDebInfo`; used by the binding tests, interop and the examples. Also builds the host `.deb`. |
 | `armhf` | armhf | Debug build; tests run under qemu. |
 | `armhf-release` | armhf | Release build plus CPack `.deb` for the board, including `psmsgr-bench`. |
+| `mingw-x64` | win-x64 | Cross build in the container; see *Windows*. |
+| `win-dev`, `win-release` | win-x64 | On a Windows host, not in the container; see *Windows*. |
 
 Each preset also has a workflow preset (configure → build → test, plus
 package for the release presets), so one command reproduces a CI job:
@@ -249,7 +251,8 @@ selects it for `dotnet test`). Package versions are pinned centrally in
 source, and `Directory.Build.props` holds the common settings, including
 `TreatWarningsAsErrors` and `EnforceCodeStyleInBuild`. The tests point
 `PSMSGR_LIBRARY` at the built library, which also exercises the `dlopen`
-preload path, and take `tests/interop_helper` from the same build directory
+preload path of `netstandard2.1` and the resolver of `net10.0`
+(bindings.md), and take `tests/interop_helper` from the same build directory
 (for the layouts, and as a writer in another process); they are skipped only
 when `PSMSGR_LIBRARY` is unset.
 
@@ -485,22 +488,26 @@ works with any reader. `examples/check.sh [build-dir]` (default
 | armhf cross build + tests under `qemu-arm` | Target ABI (32-bit atomics, alignment, 64-bit `time_t`) plus the `libatomic` check. |
 | Go (x86-64) | `release` preset, and the `armhf-release` library (configure and build only), then `bindings/go/check.sh`: gofmt, go vet, the tests (dynamic, `-race`, static) and the tests for `linux/arm` under `qemu-arm`. |
 | Python (x86-64) | `release` preset, then `bindings/python/check.sh`: binding tests against the installed wheel, and ruff. |
-| C# (x86-64) | `release` preset, then `bindings/csharp/check.sh`: binding tests on .NET LTS, `dotnet format`, the Native AOT smoke below, and the `.nupkg` as an artifact. |
+| C# (x86-64) | `release` preset, then `bindings/csharp/check.sh`: binding tests on .NET LTS, `dotnet format`, the Native AOT smoke below. Its `.nupkg` has no `psmsgr-1.dll` and is not kept; the Windows job packs the one that is kept. |
 | Interop (x86-64) | `release` preset, then `interop/check.sh`: the cross-language suite with the C agent, the Python agent on the installed wheel and the C# agent published with Native AOT for linux-x64, then ruff and `dotnet format`. Then `examples/check.sh` (see *Examples*). |
 | C# Native AOT (in the C# job) | `dotnet publish` of `PsMsgr.AotSmoke` (`PublishAot=true`) with `TrimmerSingleWarn=false` (per-warning detail for library code) and IL2xxx/IL3xxx as errors (`TreatWarningsAsErrors`). Publish-time analysis only covers code the app reaches, so the smoke app MUST call every public API, including the generic helpers with a sample struct. Builds for linux-x64 and runs it. |
 | CPack | Build the `.deb` for armhf, amd64 and arm64 (in the AArch64 job), each kept as an artifact. |
+| Windows cross (x86-64) | `mingw-x64` workflow preset in the build container: build with `-Werror`, the PE ABI check, and the zip as an artifact. |
+| Windows (`windows-2025`) | `win-dev` and `win-release` workflow presets on the runner, with the torture test for 10 s per variant, then the C# check on Windows. See *Windows*. |
 
 ## Releases
 
 Pushing a `v<version>` tag runs `.github/workflows/release.yml` (it can
 also be run by hand for an existing tag). In the build container it runs
 the `release` and `armhf-release` workflow presets, `bindings/csharp/check.sh`
-and builds the Python wheel. A second job runs the `release` workflow
+and builds the Python wheel. It also runs the `mingw-x64` workflow preset,
+before the C# check, so that the `.nupkg` carries `psmsgr-1.dll`. A
+second job runs the `release` workflow
 preset on an AArch64 runner (`ubuntu-24.04-arm`) for the arm64 `.deb`
 packages, tests included. The first job then creates the GitHub release
 for the tag: its notes are the tag's section of `CHANGELOG.md`, and it
-carries the `.deb` packages for amd64, arm64 and armhf, the `.nupkg` and
-the `.whl`. The Go
+carries the `.deb` packages for amd64, arm64 and armhf, the Windows zip,
+the `.nupkg` and the `.whl`. The Go
 binding is released by its own `bindings/go/v<version>` tag, from which
 `go get` fetches it.
 
@@ -528,4 +535,121 @@ never runs it: numbers from x86 or qemu mean nothing.
 
 There is no on-target step for arm64 boxes: the AArch64 CI job (torture
 test for 10 s per variant, bindings, interop, examples on real AArch64
-hardware) is their release gate.
+hardware) is their release gate. Nor for Windows: the Windows CI job is
+its release gate.
+
+## Windows
+
+Windows (state-channel.md §9) is built with **llvm-mingw**: clang, lld and
+the UCRT, one pinned release (checked against its SHA-256). MSVC is not
+used.
+
+- **Where:**
+  - The build container gets the Linux-hosted llvm-mingw for the
+    `x86_64-w64-mingw32` target, and cmocka built for it like the armhf one.
+    The `mingw-x64` preset cross-builds there: the library, the tools and
+    the tests (which it cannot run), the PE ABI check, and the zip. This is
+    what ships.
+  - The `win-dev` and `win-release` presets run on a Windows host with the
+    same llvm-mingw release (its Windows-hosted build), CMake, Ninja, Git
+    for Windows (whose `bash` runs the check scripts) and the .NET SDK
+    (LTS). They build cmocka from the same pinned release through CMake.
+    `docker/run.sh` cannot run them: on a Linux machine only `mingw-x64`
+    runs.
+- **Presets:**
+
+  | Preset | Purpose |
+  |---|---|
+  | `mingw-x64` | `RelWithDebInfo` cross build in the container, `-Werror`, PE ABI check, zip. |
+  | `win-dev` | Debug build with ASan+UBSan on a Windows host; the unit and torture tests. |
+  | `win-release` | `RelWithDebInfo` on a Windows host; the unit and torture tests. The C# check runs against it. |
+
+- **Build outputs:** `psmsgr-1.dll`, its import libraries `libpsmsgr.dll.a`
+  (mingw) and `psmsgr.lib` (MSVC, made from the module-definition file by
+  `llvm-dlltool`), the static `libpsmsgr.a` (for mingw toolchains only),
+  `psmsgr-dump.exe`, the CMake package config and `psmsgr.pc`.
+- **Flags:** the C11 and warning flags of *C library*, with `-Werror` in
+  every preset. The ELF-only flags (`-fPIC`, `-fvisibility=hidden`, the
+  version script, `relro`) don't apply; exports come from the module-definition
+  file (c-api.md). The DLL is built with ASLR, DEP and high-entropy ASLR
+  (lld's defaults) and Control Flow Guard (`-mguard=cf`).
+- **PE ABI check:** with `llvm-readobj --coff-exports --coff-imports`, CI
+  fails unless the DLL exports exactly the symbols of
+  `src/libpsmsgr.map`, the `PSMSGR_API` declarations are exactly those, and
+  the DLL imports only from `KERNEL32`, `ADVAPI32`, `bcrypt`, `ntdll`,
+  `api-ms-win-core-realtime-l1-1-1` (the clock, state-channel.md §9.6) and
+  the UCRT's `api-ms-win-crt-*`: no `libgcc`, `libwinpthread`, `libunwind`
+  or `libc++`, so the DLL needs nothing installed on a supported Windows.
+  The `abidw` snapshots stay ELF-only; the struct layouts are the same as
+  on x86-64 Linux (fixed-width fields and pointers only), and the C# tests
+  compare them with `interop_helper layout` on Windows too.
+- **Tests:** the C unit and torture tests run on Windows, adapted:
+  - Another process is the test binary itself, started with
+    `CreateProcessW` in a child mode, in place of `fork`, and killed with
+    `TerminateProcess` in place of `SIGKILL`. Torture reader processes are
+    in a job object that kills them with the parent, in place of
+    `PR_SET_PDEATHSIG`.
+  - Channel directories are under `%TEMP%`.
+  - Skipped on Windows, each with its reason: `INTR` (no signals), the
+    tmpfs `ENOSPC` test, and the symlink tests where the account cannot
+    create symbolic links.
+  - Windows only:
+    - `RECREATE` and `unlink` while another process maps the channel, and
+      an open racing an `unlink` that is held between setting the deletion
+      and closing the handle (a test hook): the reader stays unattached
+      (`NODATA`), never `EACCES`. A writer open against a delete-pending
+      file whose deleting handle stays open fails after 1 s with `EACCES`.
+    - `writer_alive` on an empty lock file and after `TerminateProcess`.
+    - Lost wake-ups: one writer and 8 waiter processes, each attached
+      read-only through the library, which report readiness, counts and
+      their exit codes to the parent; the parent fails the test on any
+      child failure. A lost wake-up surfaces as a slice that ends in a
+      timeout while `notify` has moved (the loop then returns `OK` late,
+      never `TIMEOUT`). A slice can also time out a few microseconds after
+      an increment whose `SetEvent` is still on its way, so the stress run
+      counts only slices that time out at least 200 ms after `notify`
+      moved past their value, from a test hook in which the writer stamps
+      each increment; that count MUST be 0, and it never sees the shutdown
+      increment. The exact proof is deterministic: hooks place a publish
+      before the event's create, between the create and the re-check, and
+      after the re-check, and each MUST wake the waiter without a
+      timeout.
+    - A second waiter opening the event a first one created, under the
+      event's security descriptor.
+    - A third party setting a waiter's event (a spurious wake-up, bounded),
+      and a replacement of the channel without `RETIRED` while a third
+      party holds the old file's event set: the orphan identity check
+      still runs once per second, and the wait sees the new file's
+      publishes.
+    - Two publishes during one wait, and a recreate into `NO_NOTIFY` during
+      a wait, return as on Linux.
+    - The event name of a fixed identity and `notify` value, against a
+      string in the test: the writer and the reader build the same one.
+    - A reparse point (a symbolic link where the account can create one,
+      and a junction) in place of each channel file (`ELOOP`).
+    - The temporary file is uncompressed in a compressed `dir`.
+    - `PSMSGR_DIR` with non-ASCII characters, against the same directory
+      given as UTF-8, for a writer, a reader and `psmsgr-dump.exe`.
+    - `psmsgr_waitset_open` returns `NOTSUP`.
+    - The `errno` / last-error convention of c-api.md, from a caller built
+      with the shared UCRT and one with a static CRT (last-error only).
+  - Leftover cleanup (5.1 step 3) also leaves
+    `psmsgr.<name>.state.tmp.a.lock` alone, on Linux too.
+- **C#:** the C# check on Windows builds and tests the `net10.0` build
+  against `psmsgr-1.dll` (with `PSMSGR_LIBRARY`, as on Linux), publishes
+  `PsMsgr.AotSmoke` with Native AOT for `win-x64` and runs it, and checks the
+  readable failure for a missing library. It then packs the `.nupkg` with
+  the `mingw-x64` job's DLL (a CI artifact), checks that the DLL in the
+  package has the same SHA-256 as the one in the zip, and builds and runs
+  `PsMsgr.AotSmoke` against that package, from a clean NuGet cache, with
+  `PSMSGR_LIBRARY` unset, under the JIT and with Native AOT. Native AOT on
+  Windows also needs the MSVC linker and the Windows SDK (the Visual Studio
+  "Desktop development with C++" workload), which the runner image has and a
+  Windows build host needs; the C library itself does not use them.
+- **Not on Windows yet:** the Python and Go bindings, `interop/`,
+  `examples/` and `psmsgr-bench`.
+- **Release zip:** `psmsgr-<version>-win-x64.zip` holds
+  `bin/psmsgr-1.dll`, `bin/psmsgr-dump.exe`, the libraries of *Build
+  outputs* under `lib/`, `include/psmsgr/`, `lib/cmake/psmsgr/`,
+  `lib/pkgconfig/psmsgr.pc` and the copyright file. The `.nupkg` carries
+  the same `psmsgr-1.dll` (bindings.md).

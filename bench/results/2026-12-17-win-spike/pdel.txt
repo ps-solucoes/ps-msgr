@@ -1,0 +1,11 @@
+directory opened as a file:         err=5 status=0xc00000ba
+-- another handle open, not mapped
+set POSIX disposition: 1 err=0
+after disposition, before close:   OPEN_EXISTING err=5 status=0xc0000056  CREATE_NEW err=5  attrs=none
+after the deleting handle closed:  OPEN_EXISTING err=2 status=0xc0000034  CREATE_NEW err=0  attrs=none
+after every handle closed:         OPEN_EXISTING err=2 status=0xc0000034  CREATE_NEW err=0  attrs=none
+-- another handle maps the file
+set POSIX disposition: 1 err=0
+after disposition, before close:   OPEN_EXISTING err=5 status=0xc0000056  CREATE_NEW err=5  attrs=none
+after the deleting handle closed:  OPEN_EXISTING err=2 status=0xc0000034  CREATE_NEW err=0  attrs=none
+after every handle closed:         OPEN_EXISTING err=2 status=0xc0000034  CREATE_NEW err=0  attrs=none

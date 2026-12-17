@@ -7,6 +7,10 @@ writer to any number of readers on the same host. Readers always get the most
 recent complete value, or nothing. They never get a torn value, and they are
 never guaranteed to see every value.
 
+Sections 1–8 describe Linux. Section 9 is the Windows profile: it lists what
+differs there, and everything it doesn't mention applies unchanged. The file
+format is the same on both.
+
 ## 1. Model
 
 - **One writer per channel**, enforced system-wide (section 4). A process MAY
@@ -86,7 +90,7 @@ MUST refuse to build on big-endian targets.
 | 32 | u32 | `config_flags` | const | bit 0 `NO_NOTIFY`: the writer never wakes waiters. Other bits: 0. |
 | 36 | u32 | `state` | atomic | bit 0 `RETIRED`: this file was replaced or unlinked, so readers must reattach. Other bits: 0. |
 | 40 | u32 | `latest` | atomic | The most recently published slot, or `0xFFFFFFFF` if nothing has been published. Bits 0–3: slot index. Bits 4–30: that slot's `seq / 2` at the publish, modulo 2²⁷. Bit 31: 0. |
-| 44 | u32 | `notify` | atomic | Futex word, incremented after every publish and on retire. |
+| 44 | u32 | `notify` | atomic | Wake counter, incremented after every publish and on retire. The futex word on Linux; on Windows its value names an event (9.5). |
 | 48 | u32 | `writer_pid` | plain | PID of the last writer to open the channel. Diagnostic only. |
 | 52 | u32 | reserved | — | 0 |
 | 56 | u64 | `created_realtime_ns` | const | `CLOCK_REALTIME` when the file was created. Diagnostic only. |
@@ -163,7 +167,8 @@ open.
    Create it with `O_CREAT|O_EXCL` and `fchmod(mode)`; if it exists, open it
    `O_RDWR` without `O_CREAT`, which also avoids `fs.protected_regular`.
 3. Delete any leftover `psmsgr.<name>.state.tmp.XXXXXX` files, matching
-   exactly six characters after `.tmp.`. Longer names belong to other
+   exactly six characters after `.tmp.`, none of them a dot (so
+   `psmsgr.<name>.state.tmp.a.lock` is not one). Longer names belong to other
    channels (e.g. `psmsgr.<name>.state.tmp.a.state` is the data file of a
    channel named `<name>.state.tmp.a`). Holding the lock guarantees none of
    ours is in use.
@@ -402,7 +407,8 @@ syscalls while attached. This is the primitive meant for controlling polling:
 
 - **Change detection:** compare `generation` with the last one consumed.
 - **Freshness:** `now_ns() - timestamp_ns` is the age of the latest value.
-  `now_ns()` MUST use `CLOCK_MONOTONIC`, and the C API provides
+  `now_ns()` MUST use `CLOCK_MONOTONIC` (on Windows, the clock of 9.6, where
+  the age is `now > ts ? now - ts : 0`), and the C API provides
   `psmsgr_now_ns()` so that bindings use the same clock.
 - **Adaptive polling:** a reader that knows the writer's nominal period can
   sleep until `timestamp_ns + period` instead of polling blindly. For a
@@ -567,3 +573,293 @@ Reboots clear tmpfs, so there is normally no need to unlink.
   at some cost in idle power.
 - A reader keeps the last published value after the writer dies. Use
   `timestamp_ns` age and/or `writer_alive` to detect this.
+
+## 9. Windows
+
+Supported: **Windows 11 24H2 (build 26100) and later, and Windows Server
+2025, on x64.** Older builds are untested. The measurements quoted here are
+from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spike/REPORT.md).
+
+### 9.1 Files (section 2)
+
+- There is no default directory. `dir` is the explicit argument, else
+  `PSMSGR_DIR`; with neither, opening a writer or a reader, and `unlink`,
+  fail with `PSMSGR_E_INVAL`.
+- Paths are UTF-16 inside the library. An explicit `dir` is UTF-8, and
+  invalid UTF-8 is `PSMSGR_E_INVAL`. `PSMSGR_DIR` is read with
+  `GetEnvironmentVariableW`, never through the ANSI code page, so the same
+  directory given either way names the same files.
+- `dir` MUST be on a local NTFS volume, and SHOULD NOT be compressed. The
+  library does not check either.
+- **`dir` MUST hold no channel files from a previous boot** when the first
+  writer or reader opens a channel, as tmpfs guarantees on Linux. The
+  channel files are ordinary disk files and survive a reboot, and after a
+  power loss their pages may have reached the disk in any order, so a file
+  can pass every check in 6.1 and still hold a torn value. A clean reboot
+  leaves a value with a `timestamp_ns` from the previous boot's clock (9.6),
+  which a new writer would reuse (5.3). Emptying the directory is a
+  deployment job, like creating it: a step that runs at boot before any
+  service that uses the channels, or a directory per boot.
+- In steady state, publishing does not write the files to disk (none seen in
+  60 s of publishing), but Windows MAY write the pages back at any time,
+  e.g. under memory pressure.
+- Every open shares read, write and delete access, so no open by the
+  library blocks a replace or an unlink. Another program's handle opened
+  without `FILE_SHARE_DELETE` (an antivirus or backup scanner, say) makes the
+  rename or deletion fail with `ERROR_SHARING_VIOLATION`, reported as
+  `PSMSGR_E_SYS` and `EACCES`; the open, recreate or `unlink` that hit it
+  can be retried, and 9.9 says how to avoid it. No handle is inheritable.
+- Every open uses `FILE_FLAG_OPEN_REPARSE_POINT` and rejects a reparse point
+  in place of a channel file (a symbolic link, from its attributes after the
+  open) with `PSMSGR_E_SYS` and `ELOOP`. A junction or a directory cannot be
+  opened as a file: the open fails with `ERROR_ACCESS_DENIED` and the NT
+  status `STATUS_FILE_IS_A_DIRECTORY` (`RtlGetLastNtStatus`), which the
+  library reports as `ELOOP` too, not `EACCES`.
+- A file whose deletion is pending (9.3) counts as missing: an open that
+  fails with `ERROR_ACCESS_DENIED` and the NT status `STATUS_DELETE_PENDING`
+  is `ENOENT`, so a reader stays unattached. A writer whose create of the
+  name fails that way retries every millisecond for up to 1 s, then fails
+  with `PSMSGR_E_SYS` and `EACCES`: the library's own deleting handles close
+  at once, but another program's might not.
+- `mode` is ignored. The files inherit the access control list of `dir`, so
+  access control is that directory's ACL. A process that writes a channel
+  needs to create, modify and delete files in `dir`.
+- Whether two names that differ only in case are the same channel depends
+  on the directory: NTFS directories are case-insensitive unless
+  per-directory case sensitivity is enabled. Applications MUST NOT use
+  channel names that differ only in case.
+- **File identity** replaces `st_dev`/`st_ino` everywhere: the volume serial
+  number and the 128-bit file ID (`FILE_ID_INFO`).
+
+### 9.2 Writer exclusivity (section 4)
+
+- The writer lock is `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK |
+  LOCKFILE_FAIL_IMMEDIATELY` on byte 0, length 1, of the lock file, through
+  a handle opened for reading, writing and deletion. Like an OFD lock, it
+  conflicts between two handles in the same process, and it is released
+  when the handle is closed or the process ends.
+- After a process dies, the release is not immediate. After
+  `TerminateProcess` it took at most 7 ms. A crash is first handled by
+  Windows Error Reporting, which keeps the process alive, and with it the
+  lock, for a few seconds (1.8–2.7 s measured). Until then `writer_alive`
+  reports 1, and a restarted writer fails with `PSMSGR_E_WRITER_EXISTS`: a
+  supervisor that restarts a crashed writer SHOULD retry.
+- **Writer liveness:** read one byte at offset 0 of the lock file through a
+  read-only handle. `ERROR_LOCK_VIOLATION` means a writer holds the lock;
+  success or end of file (the lock file may be empty) means none does. Like
+  `F_OFD_GETLK`, this never acquires the lock.
+- The lock file is created with `CREATE_NEW`, or opened with
+  `OPEN_EXISTING` if it exists.
+
+### 9.3 Create and unlink (sections 5.1, 5.2 and 7)
+
+- The temporary file is created with `CREATE_NEW` under a random suffix of
+  six characters of `[A-Za-z0-9]`, retried on a collision. It is made
+  uncompressed (`FSCTL_SET_COMPRESSION` with `COMPRESSION_FORMAT_NONE`),
+  whatever `dir` would have it inherit, and it is not sparse.
+- Setting its end of file then allocates it, so a full volume fails there
+  (`ERROR_DISK_FULL`), with `PSMSGR_E_SYS` and `ENOSPC`. This replaces
+  `posix_fallocate`. Compression, which a file could still get later from
+  outside the library, would give the space back and turn a full volume into
+  an in-page error at a store into the mapping: hence the rule in 9.1.
+- The rename over `psmsgr.<name>.state` uses POSIX semantics
+  (`FileRenameInfoEx` with `FILE_RENAME_FLAG_POSIX_SEMANTICS |
+  FILE_RENAME_FLAG_REPLACE_IF_EXISTS`). It succeeds while other processes
+  map the old file, and their views keep the old file's contents, so 5.2
+  works as on Linux.
+- Deleting a file (a leftover temporary file, or the data and lock files in
+  `unlink`) uses POSIX semantics (`FileDispositionInfoEx` with
+  `FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`),
+  which works while the file is mapped or locked. The name goes when the
+  handle that set the disposition closes; until then, opening or creating
+  the name fails as delete-pending (9.1), whether or not another process
+  maps the file (`scripts/pdel.c` in the spike). So `unlink` closes the data file's deleting
+  handle before it retires the file and wakes its waiters (section 7 step
+  2), and deletes the lock file last, through the handle that holds its
+  lock: closing that handle removes the name and releases the lock
+  together. The identity check of section 4 still guards a writer that
+  opened the lock file before that.
+- A mapped file cannot be truncated (`ERROR_USER_MAPPED_FILE`), so the
+  `SIGBUS` risk of section 8 does not exist. A disk error on the volume
+  instead raises `EXCEPTION_IN_PAGE_ERROR` in a process that touches the
+  mapping, which is one reason for the local-volume rule in 9.1.
+
+### 9.4 Attach (sections 6.1 and 6.2)
+
+- A reader opens the data file for reading, takes its size and identity
+  from the handle, maps it read-only (`PAGE_READONLY`, `FILE_MAP_READ`),
+  prefetches the view (`PrefetchVirtualMemory`, in place of
+  `MAP_POPULATE`), and closes the file and mapping handles: an attached
+  reader holds no handles.
+- `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND` and a delete-pending file
+  count as a missing file.
+- The orphan identity check compares file identities (9.1), on the same
+  schedule as on Linux: in every `writer_alive`, and in `wait` once per
+  second of waiting, whatever the waits in between returned (9.5).
+
+### 9.5 Notify and wait (sections 5.2, 5.4, 6.6 and 7)
+
+A futex does not work across processes on Windows (`WaitOnAddress` only
+works within one). The writer instead sets a named event, one per value of
+`notify`:
+
+- **Name:** `Global\psmsgr.<V>.<F>.<n>`, lowercase hex: `<V>` is the volume
+  serial number formatted as a 64-bit number (16 digits), `<F>` the file
+  ID's `Identifier[0]` to `Identifier[15]` in array order, two digits each
+  (32 digits), and `<n>` the `notify` value the waiters sleep on, as a 32-bit
+  number (8 digits). The tests pin one example. Both sides know the
+  identity: the writer created or opened the file, and a reader recorded it
+  when it attached. Another file never shares a name: identities differ.
+- The events are manual-reset. Only waiters create them, with a security
+  descriptor that grants `SYNCHRONIZE | EVENT_MODIFY_STATE` to Everyone, so
+  that a writer under another account can set an event a reader created.
+  Every handle asks for only the access it needs: a waiter creates or opens
+  the event with `CreateEventExW(..., CREATE_EVENT_MANUAL_RESET,
+  SYNCHRONIZE)`, the writer opens it for `EVENT_MODIFY_STATE`. (`CreateEventW`
+  asks for `EVENT_ALL_ACCESS` when the event exists, which that descriptor
+  denies: a second waiter on the same value would get `ERROR_ACCESS_DENIED`.)
+  The library never resets or pulses an event.
+
+Publish replaces the notify block of 5.4 (`if (!(config_flags & NO_NOTIFY))
+{ ... }`); everything else in 5.4, including the generation step after it,
+is unchanged:
+
+```c
+if (!(config_flags & NO_NOTIFY)) {
+    uint32_t m = atomic_fetch_add_explicit(&hdr->notify, 1, seq_cst); // waiters sleep on m
+    wake(file, m);
+}
+
+static void wake(identity file, uint32_t m)
+{
+    HANDLE h = open_event(name(file, m), EVENT_MODIFY_STATE);         // usually none: nobody waits
+    if (h) { SetEvent(h); CloseHandle(h); }
+}
+```
+
+Retiring a file (5.2 step 4, section 7 step 2) sets `RETIRED`, then
+`m = fetch_add(&old->notify, 1)` and `wake(old_identity, m)`: like publish,
+it wakes the value the waiters sleep on, the one before the increment. It
+does this whether or not the channel is `NO_NOTIFY`, as on Linux. A failed open other
+than "not found" is ignored, as a failed `FUTEX_WAKE` is on Linux; the
+waiters then notice the change at the end of their 1 s slice.
+
+Wait follows the loop of 6.6, with the event in place of the futex:
+
+```c
+next_check = now() + 1 s;
+for (;;) {
+    if (attached && now() >= next_check) {                     // orphan detection, 6.2,
+        identity_check();                                      // whatever the waits returned
+        next_check = now() + 1 s;
+    }
+    uint32_t n;
+    int s = step(last_gen, &n);    // the internal step of 6.6, as on Linux: attaches or
+                                   // reattaches, returns NOTSUP on NO_NOTIFY, OK on a new
+                                   // generation, FORMAT or SYS; else loads notify into n
+                                   // BEFORE the check and returns ARMED (NODATA and BUSY
+                                   // count as unchanged), or UNATTACHED
+    if (s != ARMED && s != UNATTACHED) return s;
+    if (remaining <= 0) return PSMSGR_E_TIMEOUT;
+    if (s == UNATTACHED) { wait_quietly(min(remaining, 10 ms)); continue; }  // no file, no event
+    HANDLE h = create_event(name(file, n), SYNCHRONIZE);       // manual-reset; creates or opens
+    if (!h) return PSMSGR_E_SYS;
+    atomic_thread_fence(seq_cst);
+    if (atomic_load_explicit(&hdr->notify, relaxed) != n) { CloseHandle(h); continue; }
+    int64_t slice = min(remaining, next_check - now());        // signed: either can have
+    if (slice <= 0) { CloseHandle(h); continue; }              // passed since the checks above
+    DWORD r = WaitForSingleObject(h, ceil_ms(slice));
+    DWORD err = r == WAIT_FAILED ? GetLastError() : 0;         // before CloseHandle can change it
+    CloseHandle(h);
+    if (r == WAIT_FAILED) return set_errno(err), PSMSGR_E_SYS;
+    if (r == WAIT_OBJECT_0 && atomic_load(&hdr->notify) == n)  // set by someone else: 9.7
+        wait_quietly(max(0, min(remaining, next_check - now(), 10 ms)));
+}
+```
+
+- **No lost wake-ups between cooperating processes.** The kernel's object
+  namespace serializes the writer's open and the waiter's create of the
+  same name. If the open comes first, it found nothing, and the writer's
+  increment of `notify` precedes it, so the waiter's re-check after its
+  create sees `notify != n` and loops. If the create comes first, the open
+  finds the event (the waiter holds it until its wait ends) and sets it. A
+  manual-reset event stays set, so the wait returns whether it began before
+  or after the set. The spike found no lost wake-up in about 46,000
+  publishes and 149,000 sleeps across 8 waiter processes. Interference from
+  other processes is 9.7.
+- Many waiters on one value share one event, and one `SetEvent` wakes them
+  all. An event disappears with its last handle, so a crashed waiter leaves
+  nothing behind, and nothing is ever written to the mapping by a reader.
+- **Cost.** Without `NO_NOTIFY`, every publish makes one kernel call even
+  when nobody waits: a failed open, about 1.75 µs measured through
+  `NtOpenEvent` relative to a preopened `\BaseNamedObjects` directory, and
+  2.5–4 µs through `OpenEventW`. With waiters it makes three (open, set,
+  close). Each sleep of a waiter costs a create and a close (about 13 µs).
+  The implementation SHOULD use the cheaper route: the writer opens the
+  directory in `writer_open` and keeps the handle in its own handle, so
+  there is no process-wide state (c-api.md). As on Linux, there is no
+  waiter count, which would need writable reader mappings.
+- Every error is captured with `GetLastError()` right after the call that
+  failed, before any cleanup call, and stored as c-api.md says.
+- The wait is not alertable, and Windows has no signals: `wait` never
+  returns `PSMSGR_E_INTR`.
+- An unattached reader retries its attach every 10 ms, as on Linux.
+
+### 9.6 Clocks and random numbers (sections 1, 3.1, 6.4 and 6.5)
+
+- `timestamp_ns` and `psmsgr_now_ns()` come from
+  `QueryUnbiasedInterruptTimePrecise`, in 100 ns units times 100. Like
+  `CLOCK_MONOTONIC`, it is not adjusted by the time service, does not count
+  time asleep or hibernating, and restarts at boot. It is interpolated from
+  the performance counter, which Windows keeps consistent across processors
+  and processes except on hardware with the timer defects that Microsoft
+  documents ("Acquiring high-resolution time stamps"). Where it is not, a
+  reader can see a `timestamp_ns` slightly ahead of its own `now_ns()`, so
+  an age computed as in 6.4 MUST compare before subtracting: both values are
+  unsigned. It is read in
+  user mode: 78 ns on the spike machine, no syscall. It is imported from
+  `api-ms-win-core-realtime-l1-1-1.dll`, which `KERNEL32` does not forward.
+- `created_realtime_ns` comes from `GetSystemTimePreciseAsFileTime`,
+  converted to nanoseconds since the Unix epoch.
+- Random generations come from `BCryptGenRandom` with the system-preferred
+  generator.
+
+### 9.7 Trust (section 8)
+
+The channel files are protected by the ACL of `dir`, but the event names
+are global, and any local user can create, set and reset them. The proof in
+9.5 holds between cooperating processes. Another local user can:
+
+- set an event, which only wakes waiters spuriously; the quiet wait after
+  such a wake bounds that to about 100 checks per second per waiter;
+- reset an event after a publish, or create the event first as auto-reset
+  so that one set wakes only one waiter, which delays a wake-up until the
+  waiter's slice ends, at most 1 s, after which the loop sees the change;
+- create the event first with a descriptor that denies access, which makes
+  `wait` fail with `PSMSGR_E_SYS` (`EACCES`).
+
+None of this corrupts or forges a value. On a machine shared with untrusted
+local users, expect waits to be delayed or to fail, as with a
+world-writable channel directory on Linux.
+
+### 9.8 Waitset (section 6.7)
+
+`psmsgr_waitset_open` returns `PSMSGR_E_NOTSUP` on Windows, and callers keep
+one thread per reader in `wait`, as on Linux without `futex_waitv`.
+
+*Non-normative:* a waitset can be built on an I/O completion port with one
+wait completion packet per reader (`NtAssociateWaitCompletionPacket` on that
+reader's event) and `PostQueuedCompletionStatus` as the kick, which keeps
+127 readers per set. The spike checked the packets' semantics.
+
+### 9.9 Operational notes (non-normative)
+
+- Give the channel directory an ACL that lets only the application's
+  accounts create and change files, e.g. a directory under the
+  application's data directory, and empty it at boot (9.1). Services and
+  desktop processes can share channels: the events are in the `Global\`
+  namespace, which does not need `SeCreateGlobalPrivilege` for events.
+- Real-time antivirus scanning and backup agents open files as they are
+  created and renamed, sometimes without sharing delete access. Exclude the
+  channel directory from them, so that they add no latency to a writer's
+  open and to replacements and cannot make those fail (9.1).
