@@ -1,0 +1,5 @@
+first CreateEventW (creates):            ok err=0
+second CreateEventW (opens existing):    FAIL err=5
+CreateEventExW(SYNCHRONIZE) opens:       ok err=0
+OpenEventW(EVENT_MODIFY_STATE):          ok err=0
+SetEvent via d: 1, wait on c: 0 (0 = signaled)

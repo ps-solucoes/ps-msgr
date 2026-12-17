@@ -628,8 +628,8 @@ from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spi
 
 - The temporary file is created with `CREATE_NEW` under a random six-character
   suffix of `[A-Za-z0-9]`, retried on a collision.
-- Setting its end of file allocates it on NTFS, so a full volume fails there,
-  or when the file is mapped, with `PSMSGR_E_SYS` and `ENOSPC`. This replaces
+- Setting its end of file allocates it on NTFS, so a full volume fails there
+  (`ERROR_DISK_FULL`), with `PSMSGR_E_SYS` and `ENOSPC`. This replaces
   `posix_fallocate`.
 - The rename over `psmsgr.<name>.state` uses POSIX semantics
   (`FileRenameInfoEx` with `FILE_RENAME_FLAG_POSIX_SEMANTICS |
@@ -669,9 +669,14 @@ works within one). The writer instead sets a named event, one per value of
   all lowercase. Both sides know the identity: the writer created or opened
   the file, and a reader recorded it when it attached. Another file never
   shares a name: identities differ.
-- The events are manual-reset. Whoever creates one gives it a security
+- The events are manual-reset. Only waiters create them, with a security
   descriptor that grants `SYNCHRONIZE | EVENT_MODIFY_STATE` to Everyone, so
   that a writer under another account can set an event a reader created.
+  Every handle asks for only the access it needs: a waiter creates or opens
+  the event with `CreateEventExW(..., CREATE_EVENT_MANUAL_RESET,
+  SYNCHRONIZE)`, the writer opens it for `EVENT_MODIFY_STATE`. (`CreateEventW`
+  asks for `EVENT_ALL_ACCESS` when the event exists, which that descriptor
+  denies: a second waiter on the same value would get `ERROR_ACCESS_DENIED`.)
   Nothing ever resets or pulses an event.
 
 Publish replaces the last block of 5.4:
@@ -697,7 +702,7 @@ for (;;) {
     if (retired) { reattach; continue; }
     if (peek().generation != last_gen) return PSMSGR_OK;
     if (remaining <= 0) return PSMSGR_E_TIMEOUT;
-    HANDLE h = create_event(name(file, n));                    // manual-reset; creates or opens
+    HANDLE h = create_event(name(file, n), SYNCHRONIZE);       // manual-reset; creates or opens
     if (!h) return PSMSGR_E_SYS;
     atomic_thread_fence(seq_cst);
     if (atomic_load_explicit(&hdr->notify, relaxed) != n) { CloseHandle(h); continue; }
@@ -727,7 +732,9 @@ for (;;) {
   `NtOpenEvent` relative to a preopened `\BaseNamedObjects` directory, and
   2.5–4 µs through `OpenEventW`. With waiters it makes three (open, set,
   close). Each sleep of a waiter costs a create and a close (about 13 µs).
-  The implementation SHOULD use the cheaper route. As on Linux, there is no
+  The implementation SHOULD use the cheaper route: the writer opens the
+  directory in `writer_open` and keeps the handle in its own handle, so
+  there is no process-wide state (c-api.md). As on Linux, there is no
   waiter count, which would need writable reader mappings.
 - The wait is not alertable, and Windows has no signals: `wait` never
   returns `PSMSGR_E_INTR`.

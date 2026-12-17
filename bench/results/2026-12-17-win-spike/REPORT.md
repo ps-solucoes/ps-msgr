@@ -18,6 +18,7 @@ libpsmsgr.
 | Are dirty mapped pages written to disk at the publish rate? | Not seen: a 64 MiB mapped file dirtied at 10 Hz for 60 s wrote no more to `C:` than the idle periods around it, with or without `FILE_ATTRIBUTE_TEMPORARY`. The machine was not short of memory. |
 | Wait completion packets (a future waitset) | `NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket` are exported. Associating with a signaled event returns success with `AlreadySignaled` = 1 *and* queues a packet. Associating a packet that is already associated: `0xC00000EF`. Cancel while waiting: success, no packet later. Cancel with the packet queued: `STATUS_PENDING` (0x103) with `RemoveSignaledPacket` FALSE; success and the packet removed with TRUE. `PostQueuedCompletionStatus` works as a kick. |
 | `CreateEventW` in `Global\` | Works from session 0 (OpenSSH, like a service). Not tried from a desktop session. |
+| Sharing an event under a descriptor granting Everyone `SYNCHRONIZE \| EVENT_MODIFY_STATE` | A second `CreateEventW` of the existing event fails with `ERROR_ACCESS_DENIED` (5): it asks for `EVENT_ALL_ACCESS`. `CreateEventExW` asking for `SYNCHRONIZE` opens it, and an `OpenEventW` for `EVENT_MODIFY_STATE` sets it ([`scripts/evsd.c`](scripts/evsd.c), [`evsd.txt`](evsd.txt)). |
 
 Not measured: the wake-up latency of a wait. The stress test's timestamps
 are overwritten by later publishes, so its latency line is not meaningful.

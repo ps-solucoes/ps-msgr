@@ -594,8 +594,11 @@ used.
   - Windows only: `RECREATE` and `unlink` while another process maps the
     channel; `writer_alive` on an empty lock file and after
     `TerminateProcess`; lost wake-ups, with one writer and 8 waiter
-    processes for a fixed time, every wait that times out while `notify`
-    has moved counted as a failure; a third party setting a waiter's event
+    processes for a fixed time and a test hook that counts the 1 s slices
+    that expire while `notify` has moved: a lost wake-up surfaces as such a
+    slice (the loop then returns `OK` late, never `TIMEOUT`), so the count
+    MUST be 0; a second waiter opening the event a first one created, under
+    the event's security descriptor; a third party setting a waiter's event
     (a spurious wake-up, bounded); a reparse point in place of a channel
     file (`ELOOP`); `psmsgr_waitset_open` returns `NOTSUP`; and the
     `errno` / last-error convention of c-api.md.
