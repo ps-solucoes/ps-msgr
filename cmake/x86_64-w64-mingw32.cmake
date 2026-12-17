@@ -13,11 +13,18 @@ else()
     set(_llvm_mingw /opt/llvm-mingw)
 endif()
 
-set(CMAKE_C_COMPILER   ${_llvm_mingw}/bin/x86_64-w64-mingw32-clang)
-set(CMAKE_CXX_COMPILER ${_llvm_mingw}/bin/x86_64-w64-mingw32-clang++)   # header test only
-set(CMAKE_RC_COMPILER  ${_llvm_mingw}/bin/x86_64-w64-mingw32-windres)
-set(CMAKE_DLLTOOL      ${_llvm_mingw}/bin/llvm-dlltool)
-set(PSMSGR_READOBJ     ${_llvm_mingw}/bin/llvm-readobj)
+if(CMAKE_HOST_WIN32)
+    set(_exe .exe)
+else()
+    set(_exe "")
+endif()
+
+set(CMAKE_C_COMPILER   ${_llvm_mingw}/bin/x86_64-w64-mingw32-clang${_exe})
+set(CMAKE_CXX_COMPILER ${_llvm_mingw}/bin/x86_64-w64-mingw32-clang++${_exe})   # header test only
+set(CMAKE_RC_COMPILER  ${_llvm_mingw}/bin/x86_64-w64-mingw32-windres${_exe})
+set(CMAKE_DLLTOOL      ${_llvm_mingw}/bin/llvm-dlltool${_exe})
+set(PSMSGR_READOBJ     ${_llvm_mingw}/bin/llvm-readobj${_exe} CACHE FILEPATH "llvm-readobj")
+set(CMAKE_AR           ${_llvm_mingw}/bin/llvm-ar${_exe} CACHE FILEPATH "llvm-ar")
 
 set(CMAKE_FIND_ROOT_PATH ${_llvm_mingw}/x86_64-w64-mingw32)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

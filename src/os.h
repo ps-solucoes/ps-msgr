@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * The operating system, as the protocol code (state.c) sees it. One
- * implementation per OS: os_linux.c follows spec/state-channel.md §1–8.
+ * implementation per OS: os_linux.c follows spec/state-channel.md §1–8,
+ * os_win32.c §9.
  * state.c makes no OS call of its own.
  *
  * Functions returning int return PSMSGR_OK or a PSMSGR_E_* code, unless
@@ -28,7 +29,11 @@
  *   psmi_real_ns() the wall clock, for created_realtime_ns
  *   psmi_identity_equal(a, b)
  */
+#ifdef _WIN32
+#include "os_win32.h"
+#else
 #include "os_linux.h"
+#endif
 
 /* ---- types ---------------------------------------------------------------- */
 
@@ -148,7 +153,7 @@ void psmi_notify(psmi_waker *wk, uint32_t *notify);
 void psmi_notify_file(const psmi_identity *id, uint32_t *notify);
 
 /* Sleeps while *notify == expected, for at most timeout_ns, on the file `id`.
- * OK (woken, changed or spurious) | TIMEOUT | INTR | SYS. */
+ * OK (woken, changed or spurious) | TIMEOUT | INTR (not on Windows) | SYS. */
 int psmi_wait(const psmi_identity *id, const uint32_t *notify, uint32_t expected,
               uint64_t timeout_ns);
 

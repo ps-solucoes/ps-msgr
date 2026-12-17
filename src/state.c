@@ -587,7 +587,8 @@ struct psmsgr_state_reader {
     uint32_t capacity;
     uint32_t payload_type;
     uint32_t config_flags;
-    bool announce; /* next info carries PSMSGR_INFO_ATTACHED */
+    bool announce;      /* next info carries PSMSGR_INFO_ATTACHED */
+    uint64_t check_due; /* wait's next §6.2 orphan check, across calls */
     psmi_identity id;
     psmi_paths paths;
 };
@@ -602,6 +603,7 @@ int psmsgr_state_reader_open(const char *name, const char *dir, psmsgr_state_rea
     psmsgr_state_reader *r = calloc(1, sizeof *r);
     if (r == NULL)
         return psmi_error_nomem();
+    r->check_due = psmi_mono_ns() + WAIT_SLICE_NS;
     int rc = psmi_paths_init(&r->paths, dir, name);
     if (rc != PSMSGR_OK) {
         int e = psmi_error_save();
@@ -691,6 +693,7 @@ static int reader_sync(psmsgr_state_reader *r)
 
 int psmi_reader_identity_check(psmsgr_state_reader *r)
 {
+    r->check_due = psmi_mono_ns() + WAIT_SLICE_NS;
     if (r->hdr == NULL)
         return PSMSGR_OK;
     psmi_identity id;
@@ -843,9 +846,18 @@ int psmsgr_state_wait(psmsgr_state_reader *r, uint32_t last_generation, int32_t 
     bool infinite = timeout_ms < 0;
     uint64_t deadline = infinite ? UINT64_MAX : psmi_mono_ns() + (uint64_t)timeout_ms * NS_PER_MS;
     for (;;) {
+        /* §6.2 orphan check after every sleep that times out, and at least
+         * once per second across calls, whatever the sleeps returned and
+         * however short the timeouts: so a caller polling with short or zero
+         * timeouts notices too, and on Windows anyone can set the events
+         * (§9.5, §9.7). */
+        int rc;
+        if (psmi_mono_ns() >= r->check_due && (rc = psmi_reader_identity_check(r)) != PSMSGR_OK)
+            return rc;
+
         uint32_t generation, n;
         const uint32_t *notify;
-        int rc = psmi_reader_wait_step(r, last_generation, &generation, &notify, &n);
+        rc = psmi_reader_wait_step(r, last_generation, &generation, &notify, &n);
         if (rc <= PSMSGR_OK) /* changed, or an error; the PSMI_STEP_* are > 0 */
             return rc;
 
@@ -859,8 +871,10 @@ int psmsgr_state_wait(psmsgr_state_reader *r, uint32_t last_generation, int32_t 
             continue;
         }
 
-        uint64_t slice = deadline - now < WAIT_SLICE_NS ? deadline - now : WAIT_SLICE_NS;
-        rc = psmi_wait(&r->id, notify, n, slice);
+        uint64_t until = deadline < r->check_due ? deadline : r->check_due;
+        if (until <= now)
+            continue; /* the check is due */
+        rc = psmi_wait(&r->id, notify, n, until - now);
         if (rc == PSMSGR_E_TIMEOUT)
             rc = psmi_reader_identity_check(r);
         if (rc != PSMSGR_OK)
@@ -905,17 +919,24 @@ int psmsgr_state_unlink(const char *name, const char *dir)
         uint64_t file_size;
         psmi_header h;
         void *old = NULL;
-        if (read_header(f, &id, &file_size, &h) == PSMSGR_OK && h.magic == PSMI_MAGIC &&
-            psmi_map(f, sizeof h, PSMI_RW, false, &old) != PSMSGR_OK)
-            old = NULL;
+        int hrc = read_header(f, &id, &file_size, &h);
+        if (hrc == PSMSGR_OK && h.magic == PSMI_MAGIC)
+            hrc = psmi_map(f, sizeof h, PSMI_RW, false, &old);
         psmi_file_close(f);
-        /* Unlink first, then retire: readers that wake up and reattach find
-         * the path already gone. */
-        rc = psmi_unlink(p.data);
-        if (old != NULL) {
-            if (rc == PSMSGR_OK)
-                retire(old, &id);
-            psmi_unmap(old, sizeof h);
+        if (hrc == PSMSGR_E_SYS) {
+            /* A channel file that cannot be retired keeps its name: its
+             * readers would go on reading the value. A short or foreign file
+             * (FORMAT) is removed. */
+            rc = hrc;
+        } else {
+            /* Unlink first, then retire: readers that wake up and reattach
+             * find the path already gone. */
+            rc = psmi_unlink(p.data);
+            if (old != NULL) {
+                if (rc == PSMSGR_OK)
+                    retire(old, &id);
+                psmi_unmap(old, sizeof h);
+            }
         }
     }
 

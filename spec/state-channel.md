@@ -466,6 +466,12 @@ for (;;) {
   `PSMSGR_E_NOTSUP`.
 - An unattached reader waits by retrying the attach every 10 ms until it
   attaches or the timeout expires.
+- Besides the check after a sleep that times out, `wait` runs the identity
+  check at least once per second, counted across calls and whatever the
+  sleeps returned, before it looks at the generation: so a caller that
+  waits in short slices, or polls with a timeout of 0 (even for any value),
+  still notices an orphaned file. The schedule lives in the reader handle; `writer_alive`'s
+  check resets it.
 - `timeout`: < 0 means infinite, 0 means check once. Timeouts are measured on
   `CLOCK_MONOTONIC`.
 
@@ -522,7 +528,11 @@ active. It then:
 1. deletes any leftover `.tmp.XXXXXX` files (5.1 step 3),
 2. unlinks the data file, then sets `RETIRED` in its header, increments its
    `notify` and wakes waiters (unlinking first means readers that wake up
-   and reattach already find the path gone),
+   and reattach already find the path gone). If a data file with a valid
+   magic cannot be read or mapped for this (`PSMSGR_E_SYS`, e.g. `ENOMEM`),
+   `unlink` fails with that error and keeps both names: deleting a file it
+   cannot retire would leave attached readers reading the old value. A
+   short or foreign file is deleted without retiring,
 3. unlinks the lock file while still holding its lock, so that a writer
    that opened it concurrently fails the identity check and starts over.
 
@@ -621,7 +631,8 @@ from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spi
   name fails that way retries every millisecond for up to 1 s, then fails
   with `PSMSGR_E_SYS` and `EACCES`: the library's own deleting handles close
   at once, but another program's might not.
-- `mode` is ignored. The files inherit the access control list of `dir`, so
+- `mode` is validated as on Linux (only the bits of `07777`), then ignored.
+  The files inherit the access control list of `dir`, so
   access control is that directory's ACL. A process that writes a channel
   needs to create, modify and delete files in `dir`.
 - Whether two names that differ only in case are the same channel depends
@@ -691,11 +702,15 @@ from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spi
   prefetches the view (`PrefetchVirtualMemory`, in place of
   `MAP_POPULATE`), and closes the file and mapping handles: an attached
   reader holds no handles.
+- The library reads a channel file only through views, the header check of
+  6.1 included: `ReadFile` is not guaranteed to see what views of the same
+  file see, and another program's byte-range lock can refuse it.
 - `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND` and a delete-pending file
   count as a missing file.
-- The orphan identity check compares file identities (9.1), on the same
-  schedule as on Linux: in every `writer_alive`, and in `wait` once per
-  second of waiting, whatever the waits in between returned (9.5).
+- The orphan identity check compares file identities (9.1): in every
+  `writer_alive`, and in `wait` after every sleep that times out, as on
+  Linux, and also once per second of waiting whatever the sleeps in
+  between returned (9.5).
 
 ### 9.5 Notify and wait (sections 5.2, 5.4, 6.6 and 7)
 
@@ -747,11 +762,10 @@ waiters then notice the change at the end of their 1 s slice.
 Wait follows the loop of 6.6, with the event in place of the futex:
 
 ```c
-next_check = now() + 1 s;
-for (;;) {
-    if (attached && now() >= next_check) {                     // orphan detection, 6.2,
-        identity_check();                                      // whatever the waits returned
-        next_check = now() + 1 s;
+for (;;) {                                                     // next_check: in the reader
+    if (attached && now() >= next_check) {                     // handle, across calls (6.6):
+        identity_check();                                      // orphan detection, 6.2,
+        next_check = now() + 1 s;                              // whatever the waits returned
     }
     uint32_t n;
     int s = step(last_gen, &n);    // the internal step of 6.6, as on Linux: attaches or
@@ -772,6 +786,10 @@ for (;;) {
     DWORD err = r == WAIT_FAILED ? GetLastError() : 0;         // before CloseHandle can change it
     CloseHandle(h);
     if (r == WAIT_FAILED) return set_errno(err), PSMSGR_E_SYS;
+    if (r == WAIT_TIMEOUT) {                                   // as in 6.6, however short
+        identity_check();                                      // the slice
+        next_check = now() + 1 s;
+    }
     if (r == WAIT_OBJECT_0 && atomic_load(&hdr->notify) == n)  // set by someone else: 9.7
         wait_quietly(max(0, min(remaining, next_check - now(), 10 ms)));
 }

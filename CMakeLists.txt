@@ -21,15 +21,27 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(PSMSGR_BUILD_TESTS "Build the unit and torture tests" ${PROJECT_IS_TOP_LEVEL})
-option(PSMSGR_BUILD_TOOLS "Build psmsgr-dump" ON)
+# psmsgr-dump is not ported to Windows yet.
+if(WIN32)
+    set(_psmsgr_tools_default OFF)
+else()
+    set(_psmsgr_tools_default ON)
+endif()
+option(PSMSGR_BUILD_TOOLS "Build psmsgr-dump" ${_psmsgr_tools_default})
 option(PSMSGR_BUILD_BENCH "Build psmsgr-bench (shipped in the tools package)" OFF)
 option(PSMSGR_BUILD_EXAMPLES "Build the C examples (examples/c; not installed)" OFF)
 option(PSMSGR_WERROR "Treat compiler warnings as errors" OFF)
 set(PSMSGR_SANITIZE "" CACHE STRING
     "Sanitizers to enable, as passed to -fsanitize= (e.g. address,undefined or thread)")
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "ps-msgr supports Linux only")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
+    message(FATAL_ERROR "ps-msgr supports Linux and Windows only")
+endif()
+if(WIN32 AND NOT (MINGW AND CMAKE_C_COMPILER_ID STREQUAL "Clang"))
+    message(FATAL_ERROR "Windows builds use llvm-mingw (spec/build-and-test.md, Windows)")
+endif()
+if(WIN32 AND PSMSGR_BUILD_TOOLS)
+    message(FATAL_ERROR "psmsgr-dump is not ported to Windows yet: PSMSGR_BUILD_TOOLS=OFF")
 endif()
 if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
     message(FATAL_ERROR "ps-msgr channel files are little-endian; big-endian targets are unsupported")
@@ -58,11 +70,18 @@ target_compile_options(psmsgr_flags INTERFACE
 target_compile_options(psmsgr_flags INTERFACE
     -fstack-protector-strong
     $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3>)
-check_c_compiler_flag(-fstack-clash-protection PSMSGR_HAVE_STACK_CLASH_PROTECTION)
-if(PSMSGR_HAVE_STACK_CLASH_PROTECTION)
-    target_compile_options(psmsgr_flags INTERFACE -fstack-clash-protection)
+if(WIN32)
+    # ASLR, high-entropy ASLR and DEP are lld's defaults; Control Flow Guard
+    # is not.
+    target_compile_options(psmsgr_flags INTERFACE -mguard=cf)
+    target_link_options(psmsgr_flags INTERFACE -mguard=cf)
+else()
+    check_c_compiler_flag(-fstack-clash-protection PSMSGR_HAVE_STACK_CLASH_PROTECTION)
+    if(PSMSGR_HAVE_STACK_CLASH_PROTECTION)
+        target_compile_options(psmsgr_flags INTERFACE -fstack-clash-protection)
+    endif()
+    target_link_options(psmsgr_flags INTERFACE LINKER:-z,relro LINKER:-z,now)
 endif()
-target_link_options(psmsgr_flags INTERFACE LINKER:-z,relro LINKER:-z,now)
 
 if(PSMSGR_SANITIZE)
     add_compile_options(-fsanitize=${PSMSGR_SANITIZE} -fno-sanitize-recover=all
@@ -72,40 +91,102 @@ endif()
 
 # ---- library ----------------------------------------------------------------
 
-set(PSMSGR_SOURCES
-    src/common.c
-    src/os_linux.c
-    src/seqcopy.c
-    src/state.c
-    src/waitset.c)
+if(WIN32)
+    set(PSMSGR_SOURCES
+        src/common.c
+        src/os_win32.c
+        src/seqcopy.c
+        src/state.c
+        src/waitset_win32.c)
+    set(_psmsgr_os_defs _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+else()
+    set(PSMSGR_SOURCES
+        src/common.c
+        src/os_linux.c
+        src/seqcopy.c
+        src/state.c
+        src/waitset.c)
+    set(_psmsgr_os_defs _GNU_SOURCE)
+endif()
 
-add_library(psmsgr_objects OBJECT ${PSMSGR_SOURCES})
-target_include_directories(psmsgr_objects PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-target_compile_definitions(psmsgr_objects PRIVATE _GNU_SOURCE PSMSGR_BUILD)
-target_link_libraries(psmsgr_objects PRIVATE psmsgr_flags)
+# The shared library's objects, and on Windows the static library's: there
+# PSMSGR_API means dllexport while building the DLL, and a program linking
+# the static library must export nothing.
+function(psmsgr_objects name define)
+    add_library(${name} OBJECT ${PSMSGR_SOURCES})
+    target_include_directories(${name} PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+    target_compile_definitions(${name} PRIVATE ${_psmsgr_os_defs} ${define})
+    target_link_libraries(${name} PRIVATE psmsgr_flags)
+endfunction()
+psmsgr_objects(psmsgr_objects PSMSGR_BUILD)
+if(WIN32)
+    psmsgr_objects(psmsgr_static_objects PSMSGR_STATIC)
+    set(_psmsgr_static_objects psmsgr_static_objects)
+else()
+    set(_psmsgr_static_objects psmsgr_objects)
+endif()
 
 add_library(psmsgr SHARED $<TARGET_OBJECTS:psmsgr_objects>)
-add_library(psmsgr_static STATIC $<TARGET_OBJECTS:psmsgr_objects>)
+add_library(psmsgr_static STATIC $<TARGET_OBJECTS:${_psmsgr_static_objects}>)
 add_library(psmsgr::psmsgr ALIAS psmsgr)
 add_library(psmsgr::psmsgr_static ALIAS psmsgr_static)
 
 set(_psmsgr_map "${CMAKE_CURRENT_SOURCE_DIR}/src/libpsmsgr.map")
-set_target_properties(psmsgr PROPERTIES
-    VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION_MAJOR}
-    LINK_DEPENDS "${_psmsgr_map}")
 set_target_properties(psmsgr_static PROPERTIES OUTPUT_NAME psmsgr)
 target_link_libraries(psmsgr PRIVATE psmsgr_flags)
-target_link_options(psmsgr PRIVATE LINKER:--version-script=${_psmsgr_map})
-# Fails the link when the map lists a symbol that is not defined (binutils 2.40).
-check_linker_flag(C "LINKER:--no-undefined-version" PSMSGR_HAVE_NO_UNDEFINED_VERSION)
-if(PSMSGR_HAVE_NO_UNDEFINED_VERSION)
-    target_link_options(psmsgr PRIVATE LINKER:--no-undefined-version)
-endif()
-# Sanitizer runtimes leave undefined symbols in shared objects (clang).
-if(NOT PSMSGR_SANITIZE)
-    target_link_options(psmsgr PRIVATE LINKER:--no-undefined)
+if(WIN32)
+    # psmsgr-1.dll, its import library libpsmsgr.dll.a, and psmsgr.lib for
+    # MSVC; exports from a module-definition file generated from the version
+    # script (c-api.md).
+    set(PSMSGR_DEF "${CMAKE_CURRENT_BINARY_DIR}/psmsgr.def")
+    add_custom_command(OUTPUT "${PSMSGR_DEF}"
+        COMMAND ${CMAKE_COMMAND} -DMAP=${_psmsgr_map} -DVERSION=${PROJECT_VERSION}
+                -DOUT=${PSMSGR_DEF} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/MapToDef.cmake
+        DEPENDS "${_psmsgr_map}" cmake/MapToDef.cmake cmake/PsmsgrAbi.cmake
+        VERBATIM)
+    target_sources(psmsgr PRIVATE "${PSMSGR_DEF}")
+    set_target_properties(psmsgr PROPERTIES
+        OUTPUT_NAME psmsgr-${PROJECT_VERSION_MAJOR}
+        PREFIX ""
+        ARCHIVE_OUTPUT_NAME psmsgr)
+    add_custom_command(TARGET psmsgr POST_BUILD
+        COMMAND ${CMAKE_DLLTOOL} -m i386:x86-64 -d ${PSMSGR_DEF}
+                -D psmsgr-${PROJECT_VERSION_MAJOR}.dll -l ${CMAKE_CURRENT_BINARY_DIR}/psmsgr.lib
+        VERBATIM)
+
+    # QueryUnbiasedInterruptTimePrecise is in api-ms-win-core-realtime-l1-1-1,
+    # which KERNEL32 does not forward and mingw has no import library for
+    # (state-channel.md §9.6). The static library carries the import itself.
+    set(_psmsgr_realtime "${CMAKE_CURRENT_BINARY_DIR}/libpsmsgr_realtime.a")
+    add_custom_command(OUTPUT "${_psmsgr_realtime}"
+        COMMAND ${CMAKE_DLLTOOL} -m i386:x86-64
+                -d ${CMAKE_CURRENT_SOURCE_DIR}/src/realtime.def -l ${_psmsgr_realtime}
+        DEPENDS src/realtime.def
+        VERBATIM)
+    add_custom_target(psmsgr_realtime_lib DEPENDS "${_psmsgr_realtime}")
+    add_dependencies(psmsgr psmsgr_realtime_lib)
+    add_dependencies(psmsgr_static psmsgr_realtime_lib)
+    target_link_libraries(psmsgr PRIVATE "${_psmsgr_realtime}" bcrypt ntdll)
+    add_custom_command(TARGET psmsgr_static POST_BUILD
+        COMMAND ${CMAKE_AR} qL $<TARGET_FILE:psmsgr_static> ${_psmsgr_realtime}
+        VERBATIM)
+    target_link_libraries(psmsgr_static INTERFACE bcrypt ntdll)
+else()
+    set_target_properties(psmsgr PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}
+        LINK_DEPENDS "${_psmsgr_map}")
+    target_link_options(psmsgr PRIVATE LINKER:--version-script=${_psmsgr_map})
+    # Fails the link when the map lists a symbol that is not defined (binutils 2.40).
+    check_linker_flag(C "LINKER:--no-undefined-version" PSMSGR_HAVE_NO_UNDEFINED_VERSION)
+    if(PSMSGR_HAVE_NO_UNDEFINED_VERSION)
+        target_link_options(psmsgr PRIVATE LINKER:--no-undefined-version)
+    endif()
+    # Sanitizer runtimes leave undefined symbols in shared objects (clang).
+    if(NOT PSMSGR_SANITIZE)
+        target_link_options(psmsgr PRIVATE LINKER:--no-undefined)
+    endif()
 endif()
 
 # On Windows, the headers declare the functions dllimport unless told the
@@ -122,7 +203,13 @@ endforeach()
 
 install(TARGETS psmsgr EXPORT psmsgrTargets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        COMPONENT runtime NAMELINK_COMPONENT dev)
+        COMPONENT runtime NAMELINK_COMPONENT dev
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime  # the DLL
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT dev)     # its import library
+if(WIN32)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/psmsgr.lib"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT dev)
+endif()
 install(TARGETS psmsgr_static EXPORT psmsgrTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT dev)
 install(DIRECTORY include/psmsgr DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT dev)
@@ -140,7 +227,8 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/psmsgr COMPONENT dev)
 
 # Relocatable: prefix is derived from the .pc file's own location.
-file(RELATIVE_PATH PSMSGR_PC_PREFIX_REL "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
+file(RELATIVE_PATH PSMSGR_PC_PREFIX_REL "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig"
+     "${CMAKE_INSTALL_PREFIX}")
 string(REGEX REPLACE "/$" "" PSMSGR_PC_PREFIX_REL "${PSMSGR_PC_PREFIX_REL}")
 configure_file(cmake/psmsgr.pc.in "${CMAKE_CURRENT_BINARY_DIR}/psmsgr.pc" @ONLY)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/psmsgr.pc"

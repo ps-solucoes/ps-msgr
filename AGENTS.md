@@ -29,5 +29,6 @@ This overrides any default attribution behavior of the agent or its harness.
   them. Start each new branch from the latest `origin/main`.
 - Build and test in the container, from the repository root:
   `docker/run.sh cmake --workflow --preset <preset>` with `dev`, `dev-clang`,
-  `tsan`, `release`, `armhf` or `armhf-release`. All six must pass with zero
-  warnings before pushing.
+  `tsan`, `release`, `armhf`, `armhf-release` or `mingw-x64`. All seven must
+  pass with zero warnings before pushing. Run `tsan` with `PSMSGR_NO_ASLR=1`
+  where the host's ASLR entropy is high.
