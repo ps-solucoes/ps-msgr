@@ -749,17 +749,19 @@ Wait follows the loop of 6.6, with the event in place of the futex:
 ```c
 next_check = now() + 1 s;
 for (;;) {
-    uint32_t n = atomic_load_explicit(&hdr->notify, acquire);  // BEFORE the check
-    if (retired) { reattach; continue; }
-    if (config_flags & NO_NOTIFY) return PSMSGR_E_NOTSUP;     // also after a reattach, as on Linux
-    if (now() >= next_check) {                                 // orphan detection, 6.2,
+    if (attached && now() >= next_check) {                     // orphan detection, 6.2,
         identity_check();                                      // whatever the waits returned
         next_check = now() + 1 s;
-        continue;
     }
-    if (step() != unchanged) return its result;                // the internal peek step of 6.6:
-                                                               // NODATA and BUSY count as unchanged
+    uint32_t n;
+    int s = step(last_gen, &n);    // the internal step of 6.6, as on Linux: attaches or
+                                   // reattaches, returns NOTSUP on NO_NOTIFY, OK on a new
+                                   // generation, FORMAT or SYS; else loads notify into n
+                                   // BEFORE the check and returns ARMED (NODATA and BUSY
+                                   // count as unchanged), or UNATTACHED
+    if (s != ARMED && s != UNATTACHED) return s;
     if (remaining <= 0) return PSMSGR_E_TIMEOUT;
+    if (s == UNATTACHED) { wait_quietly(min(remaining, 10 ms)); continue; }  // no file, no event
     HANDLE h = create_event(name(file, n), SYNCHRONIZE);       // manual-reset; creates or opens
     if (!h) return PSMSGR_E_SYS;
     atomic_thread_fence(seq_cst);
