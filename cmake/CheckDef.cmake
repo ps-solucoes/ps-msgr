@@ -34,8 +34,12 @@ foreach(_line IN LISTS _lines)
     endif()
 endforeach()
 
-# Independently of PsmsgrAbi.cmake: every "psmsgr_name;" in the script.
+# Independently of PsmsgrAbi.cmake: every "psmsgr_name;" in the script
+# outside comments and local: sections.
 file(READ "${MAP}" _map)
+string(REGEX REPLACE "/\\*([^*]|\\*+[^*/])*\\*+/" "" _map "${_map}")
+string(REGEX REPLACE "#[^\n]*" "" _map "${_map}")
+string(REGEX REPLACE "local:[^}]*" "" _map "${_map}")
 string(REPLACE ";" "," _map "${_map}") # ";" separates CMake list elements
 string(REGEX MATCHALL "psmsgr_[a-z0-9_]+[ \t]*," _map_entries "${_map}")
 set(_map_syms "")

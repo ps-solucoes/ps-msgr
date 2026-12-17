@@ -12,17 +12,25 @@
 #
 # cmake -DLIB=<psmsgr-1.dll> -DMAP=<libpsmsgr.map> -DINCLUDE_DIR=<include>
 #       -DVERSION=<x.y.z> -DREADOBJ=<llvm-readobj> -P CheckAbiPe.cmake
+# With -DDUMP=<file> in place of READOBJ, the llvm-readobj output is read from
+# the file (tests/abi/selftest.cmake).
 
 cmake_minimum_required(VERSION 3.25)
 
-foreach(_var LIB MAP INCLUDE_DIR VERSION READOBJ)
+foreach(_var LIB MAP INCLUDE_DIR VERSION)
     if(NOT ${_var})
         message(FATAL_ERROR "CheckAbiPe: ${_var} not set")
     endif()
 endforeach()
 
-execute_process(COMMAND "${READOBJ}" --coff-exports --coff-imports "${LIB}"
-    OUTPUT_VARIABLE _dump COMMAND_ERROR_IS_FATAL ANY)
+if(DUMP)
+    file(READ "${DUMP}" _dump)
+elseif(READOBJ)
+    execute_process(COMMAND "${READOBJ}" --coff-exports --coff-imports "${LIB}"
+        OUTPUT_VARIABLE _dump COMMAND_ERROR_IS_FATAL ANY)
+else()
+    message(FATAL_ERROR "CheckAbiPe: READOBJ not set")
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/PsmsgrAbi.cmake")
 string(REGEX MATCH "^([0-9]+)" _major "${VERSION}")
@@ -66,7 +74,12 @@ foreach(_sym IN LISTS _map_syms)
 endforeach()
 
 # "Import {\n  Name: KERNEL32.dll\n ..." and the delay-load "DelayImport {".
+# Fails closed: every DLL imports at least KERNEL32, so no import block at
+# all means the output was not understood.
 string(REGEX MATCHALL "Import {[^}]*}" _import_blocks "${_dump}")
+if(NOT _import_blocks)
+    string(APPEND _errors "  no imports found: llvm-readobj output not understood\n")
+endif()
 set(_allowed "^(kernel32|advapi32|bcrypt|ntdll|api-ms-win-core-realtime-l1-1-1|api-ms-win-crt-[a-z0-9-]+)\\.dll$")
 foreach(_block IN LISTS _import_blocks)
     if(_block MATCHES "Name: ([^\n]+)")
@@ -75,6 +88,8 @@ foreach(_block IN LISTS _import_blocks)
         if(NOT _lower MATCHES "${_allowed}")
             string(APPEND _errors "  imports from a DLL not on the allowlist: ${_dll}\n")
         endif()
+    else()
+        string(APPEND _errors "  import without a DLL name\n")
     endif()
 endforeach()
 

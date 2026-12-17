@@ -169,7 +169,10 @@ the library get correct package dependencies.
   it links with: a name missing there would still be exported by
   `dllexport`, but not by the import libraries made from the file.
   `abi_selftest` (`tests/abi/`) shows that the checkers reject a commented
-  declaration and a `.def` missing a symbol.
+  declaration and a `.def` missing a symbol, ignore symbols named in the
+  version script's comments, and that the PE check, fed canned
+  `llvm-readobj` output, fails closed: on no imports, an unnamed import and
+  a DLL off the allowlist.
 - **ABI snapshots** (`abi/`): `abi_check` doesn't see struct layouts, so
   each release records its public ABI, types and layouts included, per
   architecture. After the `release` (amd64 and arm64) and `armhf-release`
