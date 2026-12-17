@@ -82,7 +82,7 @@ set(PSMSGR_SOURCES
 add_library(psmsgr_objects OBJECT ${PSMSGR_SOURCES})
 target_include_directories(psmsgr_objects PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-target_compile_definitions(psmsgr_objects PRIVATE _GNU_SOURCE)
+target_compile_definitions(psmsgr_objects PRIVATE _GNU_SOURCE PSMSGR_BUILD)
 target_link_libraries(psmsgr_objects PRIVATE psmsgr_flags)
 
 add_library(psmsgr SHARED $<TARGET_OBJECTS:psmsgr_objects>)
@@ -107,6 +107,10 @@ endif()
 if(NOT PSMSGR_SANITIZE)
     target_link_options(psmsgr PRIVATE LINKER:--no-undefined)
 endif()
+
+# On Windows, the headers declare the functions dllimport unless told the
+# library is static.
+target_compile_definitions(psmsgr_static INTERFACE PSMSGR_STATIC)
 
 foreach(_target psmsgr psmsgr_static)
     target_include_directories(${_target} PUBLIC
