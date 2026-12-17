@@ -8,7 +8,17 @@
 
 #include <stdint.h>
 
-#if defined(__GNUC__)
+/* The library defines PSMSGR_BUILD while it builds itself. On Windows,
+ * users of the static library define PSMSGR_STATIC. */
+#if defined(_WIN32)
+#if defined(PSMSGR_STATIC)
+#define PSMSGR_API
+#elif defined(PSMSGR_BUILD)
+#define PSMSGR_API __declspec(dllexport)
+#else
+#define PSMSGR_API __declspec(dllimport)
+#endif
+#elif defined(__GNUC__)
 #define PSMSGR_API __attribute__((visibility("default")))
 #else
 #define PSMSGR_API

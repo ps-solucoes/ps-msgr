@@ -160,7 +160,19 @@ the library get correct package dependencies.
   `PSMSGR_API` declarations in the public headers are exactly those
   symbols. Node names must be `PSMSGR_<major>[.<minor>]`, with the
   library's major and a minor no newer than the library's. The SONAME must
-  be `libpsmsgr.so.<major>`.
+  be `libpsmsgr.so.<major>`. A declaration inside a comment doesn't count.
+- **Module-definition file** (`def_generate`, `def_check`): every build
+  generates the Windows DLL's `.def` from the version script
+  (`cmake/MapToDef.cmake`) and checks it on its own terms
+  (`cmake/CheckDef.cmake`): `LIBRARY psmsgr-<major>.dll`, then exactly the
+  version script's symbols, sorted. The Windows build checks the very file
+  it links with: a name missing there would still be exported by
+  `dllexport`, but not by the import libraries made from the file.
+  `abi_selftest` (`tests/abi/`) shows that the checkers reject a commented
+  declaration and a `.def` missing a symbol, ignore symbols named in the
+  version script's comments, and that the PE check, fed canned
+  `llvm-readobj` output, fails closed: on no imports, an unnamed import and
+  a DLL off the allowlist.
 - **ABI snapshots** (`abi/`): `abi_check` doesn't see struct layouts, so
   each release records its public ABI, types and layouts included, per
   architecture. After the `release` (amd64 and arm64) and `armhf-release`
@@ -567,15 +579,21 @@ used.
 - **Build outputs:** `psmsgr-1.dll`, its import libraries `libpsmsgr.dll.a`
   (mingw) and `psmsgr.lib` (MSVC, made from the module-definition file by
   `llvm-dlltool`), the static `libpsmsgr.a` (for mingw toolchains only),
-  `psmsgr-dump.exe`, the CMake package config and `psmsgr.pc`.
+  `psmsgr-dump.exe`, the CMake package config and `psmsgr.pc`. The DLL's
+  objects are compiled with `PSMSGR_BUILD` (`dllexport`); the static
+  library's are compiled separately with `PSMSGR_STATIC`, which its CMake
+  target also passes to its users, so that a program linking it exports
+  nothing.
 - **Flags:** the C11 and warning flags of *C library*, with `-Werror` in
   every preset. The ELF-only flags (`-fPIC`, `-fvisibility=hidden`, the
   version script, `relro`) don't apply; exports come from the module-definition
   file (c-api.md). The DLL is built with ASLR, DEP and high-entropy ASLR
   (lld's defaults) and Control Flow Guard (`-mguard=cf`).
-- **PE ABI check:** with `llvm-readobj --coff-exports --coff-imports`, CI
-  fails unless the DLL exports exactly the symbols of
-  `src/libpsmsgr.map`, the `PSMSGR_API` declarations are exactly those, and
+- **PE ABI check** (`cmake/CheckAbiPe.cmake`): with `llvm-readobj
+  --coff-exports --coff-imports`, CI fails unless the DLL is
+  `psmsgr-<major>.dll`, it exports exactly the symbols of
+  `src/libpsmsgr.map` by name, the `PSMSGR_API` declarations are exactly
+  those, and
   the DLL imports only from `KERNEL32`, `ADVAPI32`, `bcrypt`, `ntdll`,
   `api-ms-win-core-realtime-l1-1-1` (the clock, state-channel.md §9.6) and
   the UCRT's `api-ms-win-crt-*`: no `libgcc`, `libwinpthread`, `libunwind`

@@ -86,3 +86,31 @@ add_test(NAME abi_check
         -DREADELF=${CMAKE_READELF}
         -P ${PROJECT_SOURCE_DIR}/cmake/CheckAbi.cmake)
 set_tests_properties(abi_check PROPERTIES LABELS abi)
+
+# The module-definition file of the Windows DLL, generated from the same
+# version script: generated and checked here so that every build exercises
+# both scripts. The Windows build checks the file it links with.
+set(_psmsgr_def ${CMAKE_CURRENT_BINARY_DIR}/def_check/psmsgr.def)
+add_test(NAME def_generate
+    COMMAND ${CMAKE_COMMAND}
+        -DMAP=${PROJECT_SOURCE_DIR}/src/libpsmsgr.map
+        -DVERSION=${PROJECT_VERSION}
+        -DOUT=${_psmsgr_def}
+        -P ${PROJECT_SOURCE_DIR}/cmake/MapToDef.cmake)
+add_test(NAME def_check
+    COMMAND ${CMAKE_COMMAND}
+        -DDEF=${_psmsgr_def}
+        -DMAP=${PROJECT_SOURCE_DIR}/src/libpsmsgr.map
+        -DVERSION=${PROJECT_VERSION}
+        -P ${PROJECT_SOURCE_DIR}/cmake/CheckDef.cmake)
+set_tests_properties(def_generate PROPERTIES LABELS abi FIXTURES_SETUP psmsgr_def)
+set_tests_properties(def_check PROPERTIES LABELS abi FIXTURES_REQUIRED psmsgr_def)
+
+# The checkers reject what they must (tests/abi/).
+add_test(NAME abi_selftest
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/abi_selftest
+        -DVERSION=${PROJECT_VERSION}
+        -P ${PROJECT_SOURCE_DIR}/tests/abi/selftest.cmake)
+set_tests_properties(abi_selftest PROPERTIES LABELS abi)
