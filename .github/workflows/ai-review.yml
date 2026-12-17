@@ -22,8 +22,8 @@ jobs:
   review:
     name: review / pr-agent
     # The repository is public. Pull requests from forks get no secrets, so only same-repository ones run. A comment
-    # runs only when it is a command (/review, /improve) on a pull request, from someone with write access: anyone
-    # can comment here, and every run is billed to the DeepSeek key.
+    # runs only when it is a command (/review, /improve) on a pull request, from the owner, a member of the
+    # organization or a collaborator: anyone can comment here, and every run is billed to the DeepSeek key.
     if: >-
       github.event.sender.type != 'Bot' && (
         (github.event_name == 'pull_request' &&
@@ -39,7 +39,8 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: the-pr-agent/pr-agent@v0.51.0
+      # A commit, not the tag: the step gets the DeepSeek key and a write-scoped token, and a tag can move.
+      - uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0 # v0.51.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEEPSEEK.KEY: ${{ secrets.DEEPSEEK_API_KEY }}
