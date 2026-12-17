@@ -251,7 +251,8 @@ selects it for `dotnet test`). Package versions are pinned centrally in
 source, and `Directory.Build.props` holds the common settings, including
 `TreatWarningsAsErrors` and `EnforceCodeStyleInBuild`. The tests point
 `PSMSGR_LIBRARY` at the built library, which also exercises the `dlopen`
-preload path, and take `tests/interop_helper` from the same build directory
+preload path of `netstandard2.1` and the resolver of `net10.0`
+(bindings.md), and take `tests/interop_helper` from the same build directory
 (for the layouts, and as a writer in another process); they are skipped only
 when `PSMSGR_LIBRARY` is unset.
 
@@ -487,7 +488,7 @@ works with any reader. `examples/check.sh [build-dir]` (default
 | armhf cross build + tests under `qemu-arm` | Target ABI (32-bit atomics, alignment, 64-bit `time_t`) plus the `libatomic` check. |
 | Go (x86-64) | `release` preset, and the `armhf-release` library (configure and build only), then `bindings/go/check.sh`: gofmt, go vet, the tests (dynamic, `-race`, static) and the tests for `linux/arm` under `qemu-arm`. |
 | Python (x86-64) | `release` preset, then `bindings/python/check.sh`: binding tests against the installed wheel, and ruff. |
-| C# (x86-64) | `release` preset, then `bindings/csharp/check.sh`: binding tests on .NET LTS, `dotnet format`, the Native AOT smoke below, and the `.nupkg` as an artifact. |
+| C# (x86-64) | `release` preset, then `bindings/csharp/check.sh`: binding tests on .NET LTS, `dotnet format`, the Native AOT smoke below. Its `.nupkg` has no `psmsgr-1.dll` and is not kept; the Windows job packs the one that is kept. |
 | Interop (x86-64) | `release` preset, then `interop/check.sh`: the cross-language suite with the C agent, the Python agent on the installed wheel and the C# agent published with Native AOT for linux-x64, then ruff and `dotnet format`. Then `examples/check.sh` (see *Examples*). |
 | C# Native AOT (in the C# job) | `dotnet publish` of `PsMsgr.AotSmoke` (`PublishAot=true`) with `TrimmerSingleWarn=false` (per-warning detail for library code) and IL2xxx/IL3xxx as errors (`TreatWarningsAsErrors`). Publish-time analysis only covers code the app reaches, so the smoke app MUST call every public API, including the generic helpers with a sample struct. Builds for linux-x64 and runs it. |
 | CPack | Build the `.deb` for armhf, amd64 and arm64 (in the AArch64 job), each kept as an artifact. |
@@ -575,7 +576,8 @@ used.
 - **PE ABI check:** with `llvm-readobj --coff-exports --coff-imports`, CI
   fails unless the DLL exports exactly the symbols of
   `src/libpsmsgr.map`, the `PSMSGR_API` declarations are exactly those, and
-  the DLL imports only from `KERNEL32`, `ADVAPI32`, `bcrypt`, `ntdll` and
+  the DLL imports only from `KERNEL32`, `ADVAPI32`, `bcrypt`, `ntdll`,
+  `api-ms-win-core-realtime-l1-1-1` (the clock, state-channel.md §9.6) and
   the UCRT's `api-ms-win-crt-*`: no `libgcc`, `libwinpthread`, `libunwind`
   or `libc++`, so the DLL needs nothing installed on a supported Windows.
   The `abidw` snapshots stay ELF-only; the struct layouts are the same as
@@ -591,21 +593,54 @@ used.
   - Skipped on Windows, each with its reason: `INTR` (no signals), the
     tmpfs `ENOSPC` test, and the symlink tests where the account cannot
     create symbolic links.
-  - Windows only: `RECREATE` and `unlink` while another process maps the
-    channel; `writer_alive` on an empty lock file and after
-    `TerminateProcess`; lost wake-ups, with one writer and 8 waiter
-    processes for a fixed time and a test hook that counts the 1 s slices
-    that expire while `notify` has moved: a lost wake-up surfaces as such a
-    slice (the loop then returns `OK` late, never `TIMEOUT`), so the count
-    MUST be 0; a second waiter opening the event a first one created, under
-    the event's security descriptor; a third party setting a waiter's event
-    (a spurious wake-up, bounded); a reparse point in place of a channel
-    file (`ELOOP`); `psmsgr_waitset_open` returns `NOTSUP`; and the
-    `errno` / last-error convention of c-api.md.
+  - Windows only:
+    - `RECREATE` and `unlink` while another process maps the channel, and
+      an open racing an `unlink` that is held between setting the deletion
+      and closing the handle (a test hook): the reader stays unattached
+      (`NODATA`), never `EACCES`.
+    - `writer_alive` on an empty lock file and after `TerminateProcess`.
+    - Lost wake-ups: one writer and 8 waiter processes, each attached
+      read-only through the library, which report readiness, counts and
+      their exit codes to the parent; the parent fails the test on any
+      child failure. A test hook counts the slices that end in a timeout
+      while `notify` has moved before the test's shutdown increment: a lost
+      wake-up surfaces as such a slice (the loop then returns `OK` late,
+      never `TIMEOUT`), so the count MUST be 0. Hooks also place a publish
+      before the event's create, between the create and the re-check, and
+      after the re-check, each of which MUST wake the waiter without a
+      timeout.
+    - A second waiter opening the event a first one created, under the
+      event's security descriptor.
+    - A third party setting a waiter's event (a spurious wake-up, bounded),
+      and a replacement of the channel without `RETIRED` while a third
+      party holds the old file's event set: the orphan identity check
+      still runs once per second, and the wait sees the new file's
+      publishes.
+    - Two publishes during one wait, and a recreate into `NO_NOTIFY` during
+      a wait, return as on Linux.
+    - The event name of a fixed identity and `notify` value, against a
+      string in the test: the writer and the reader build the same one.
+    - A reparse point (a symbolic link where the account can create one,
+      and a junction) in place of each channel file (`ELOOP`).
+    - The temporary file is uncompressed in a compressed `dir`.
+    - `PSMSGR_DIR` with non-ASCII characters, against the same directory
+      given as UTF-8, for a writer, a reader and `psmsgr-dump.exe`.
+    - `psmsgr_waitset_open` returns `NOTSUP`.
+    - The `errno` / last-error convention of c-api.md, from a caller built
+      with the shared UCRT and one with a static CRT (last-error only).
+  - Leftover cleanup (5.1 step 3) also leaves
+    `psmsgr.<name>.state.tmp.a.lock` alone, on Linux too.
 - **C#:** the C# check on Windows builds and tests the `net10.0` build
-  against `psmsgr-1.dll`, publishes `PsMsgr.AotSmoke` with Native AOT for
-  `win-x64` and runs it, and checks the readable failure for a missing
-  library.
+  against `psmsgr-1.dll` (with `PSMSGR_LIBRARY`, as on Linux), publishes
+  `PsMsgr.AotSmoke` with Native AOT for `win-x64` and runs it, and checks the
+  readable failure for a missing library. It then packs the `.nupkg` with
+  the `mingw-x64` job's DLL (a CI artifact), checks that the DLL in the
+  package has the same SHA-256 as the one in the zip, and builds and runs
+  `PsMsgr.AotSmoke` against that package, from a clean NuGet cache, with
+  `PSMSGR_LIBRARY` unset, under the JIT and with Native AOT. Native AOT on
+  Windows also needs the MSVC linker and the Windows SDK (the Visual Studio
+  "Desktop development with C++" workload), which the runner image has and a
+  Windows build host needs; the C library itself does not use them.
 - **Not on Windows yet:** the Python and Go bindings, `interop/`,
   `examples/` and `psmsgr-bench`.
 - **Release zip:** `psmsgr-<version>-win-x64.zip` holds

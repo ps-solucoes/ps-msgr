@@ -46,7 +46,8 @@ The rules that apply to all of them (Go differs where its section says so):
   retries with the remaining timeout.
 - Timestamps are `CLOCK_MONOTONIC` ns, and each binding exposes the library's
   `now_ns()`, so an age is always `now_ns() - info.timestamp_ns`, computed on
-  the same clock.
+  the same clock, and clamped at 0 (on Windows it can come out negative,
+  state-channel.md §9.6).
 - Handles are closed deterministically (context manager / `IDisposable` /
   `Close`), with a finalizer (Go: a cleanup) as a safety net.
 
@@ -367,7 +368,7 @@ public sealed class StateReader : IDisposable
 
 public readonly record struct StateInfo(uint Generation, uint Length, ulong TimestampNs, bool Attached)
 {
-    public TimeSpan Age { get; }                                      // Clock.NowNs() - TimestampNs
+    public TimeSpan Age { get; }                                      // max(0, Clock.NowNs() - TimestampNs)
 }
 public readonly record struct ChannelDesc(uint Capacity, uint SlotCount, uint PayloadType, bool Notify);
 

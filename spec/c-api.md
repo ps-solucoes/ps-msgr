@@ -11,9 +11,13 @@ Status: **final**. Protocol semantics are defined in
   from the failing system call.
   - On Windows the library maps the Win32 error to an `errno` value (as the
     UCRT's `_dosmaperr` does, plus `ELOOP` for a reparse point) and stores
-    that value both in the UCRT's `errno` and with `SetLastError`, so that
-    callers that can only read the last-error value (C#'s `SetLastError`
-    P/Invoke) get it too. The Win32 code itself is not part of the API.
+    that value both in the UCRT's `errno` and with `SetLastError`. The
+    last-error value is the authoritative one: read it with `GetLastError()`
+    right after the call. `errno` holds it only for a caller that shares the
+    library's CRT (the UCRT DLL, e.g. MSVC `/MD` or llvm-mingw); a caller
+    with a static CRT (`/MT`) has its own `errno`, which the library cannot
+    set. C#'s `SetLastError` P/Invoke reads the last-error value. The Win32
+    code itself is not part of the API.
 - Handles are opaque. A handle is **not** thread-safe: synchronize externally
   or use one handle per thread. Different handles are independent, including
   handles to the same channel. The one exception is a waitset's `add`,
@@ -191,7 +195,8 @@ uint32_t psmsgr_state_writer_capacity(const psmsgr_state_writer *w);
 ### Reader
 
 ```c
-/* Always succeeds for a valid name; attaches lazily (state-channel.md §6.1).
+/* Always succeeds for a valid name (on Windows, and a directory setting);
+ * attaches lazily (state-channel.md §6.1).
  * dir: NULL -> $PSMSGR_DIR, else /dev/shm; on Windows, else INVAL.
  * Errors: INVAL, SYS (ENOMEM). */
 int  psmsgr_state_reader_open(const char *name, const char *dir,
@@ -367,7 +372,9 @@ its slots (seq, generation, age, length), writer liveness and, optionally,
 a hexdump of the latest payload. It is built on the public API plus a
 read-only raw header view, and it is shipped in `psmsgr-tools` for
 debugging on the target. On Windows it is `psmsgr-dump.exe`, in the
-release zip (build-and-test.md), and `--watch` exits 0 on Ctrl+C.
+release zip (build-and-test.md), and `--watch` exits 0 on Ctrl+C. It takes
+its arguments as UTF-16 (`wmain`) and passes them to the library as UTF-8,
+so a non-ASCII `--dir` names the same directory as everywhere else.
 
 - **Raw view.** The data file is opened `O_RDONLY | O_NOFOLLOW` and read
   with `pread`, never written. The header passes the attach checks of
