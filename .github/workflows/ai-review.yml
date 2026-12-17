@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+name: AI review
+
+# PR-Agent on DeepSeek. Guidance: .pr_agent.toml. This is the job of ps-solucoes/ai-review's
+# pr-review.yml (v1), inlined: a public repository cannot call a reusable workflow from a private one.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+
+# A newer push supersedes a review still running on the last one. A comment's run is a group of its own: in a
+# shared one, a later comment would cancel a command still waiting to start.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: review / pr-agent
+    # The repository is public. Pull requests from forks get no secrets, so only same-repository ones run. A comment
+    # runs only when it is a command (/review, /improve) on a pull request, from the owner, a member of the
+    # organization or a collaborator: anyone can comment here, and every run is billed to the DeepSeek key.
+    if: >-
+      github.event.sender.type != 'Bot' && (
+        (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+          startsWith(github.event.comment.body, '/') &&
+          contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
+    runs-on: ubuntu-24.04
+    # A thinking run of 128K tokens takes about 12 min at deepseek-flash's speed, and a cut-off one runs again once.
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # A commit, not the tag: the step gets the DeepSeek key and a write-scoped token, and a tag can move.
+      - uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0 # v0.51.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEEPSEEK.KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          config.model: deepseek/deepseek-flash
+          config.fallback_models: '[]'
+          # deepseek-flash is not in PR-Agent's model table; 1M is its documented context.
+          config.custom_model_max_tokens: '1000000'
+          # deepseek-flash thinks by default, and its thinking counts against the output cap. Left unset, the cap is
+          # DeepSeek's 64K thinking-mode default, which a review sometimes spends on thinking alone, returning empty
+          # content (finish_reason: length). 128K is the default DeepSeek gives its own max effort.
+          config.max_output_tokens: '131072'
+          config.retry_same_model_on_length: 'true'
+          github_action_config.auto_describe: 'false'
+          github_action_config.auto_review: 'true'
+          github_action_config.handle_push_trigger: 'true'
+          github_action_config.push_commands: '["/review"]'

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# Read by PR-Agent (ps-solucoes/ai-review) from the default branch. Rules come from AGENTS.md.
+
+[pr_reviewer]
+extra_instructions = """
+ps-msgr is a C11 library (libpsmsgr) for latest-value state channels in shared memory, with thin Python (ctypes),
+C# (P/Invoke, Native AOT) and Go (cgo) bindings. spec/ is the contract: state-channel.md for the file format and
+protocol, c-api.md for the API, bindings.md, build-and-test.md. Prioritise real defects over style.
+
+Flag in particular:
+- Memory ordering: a seqlock or `latest`/`notify` access whose acquire/release or fence differs from
+  state-channel.md, or a payload copy that is not strictly between the fences. x86 hides these bugs.
+- Lost wake-ups: `notify` must be loaded before the generation check, and nothing may sleep on a value it did not
+  re-check.
+- Code that disagrees with spec/, or a behaviour change without the matching spec change in the same PR.
+- ABI: an exported function added, removed or changed without src/libpsmsgr.map, the version node and the ABI
+  snapshots following; struct layouts that differ from the offset tables; non-lock-free (64-bit) atomics.
+- A syscall, allocation or lock on the hot path (publish, begin/commit, read, peek).
+- File descriptors, mappings or handles leaked on an error path; errno clobbered before it is returned with
+  PSMSGR_E_SYS.
+- Bindings that reimplement any part of the protocol, or that drift from the C struct layouts and constants.
+- Any new warning suppression or relaxed compiler flag.
+- Tests whose outcome depends on sleeps or wall-clock timing instead of forcing the interleaving; flaky-test
+  "fixes" by retry, longer timeout or skip.
+"""
+
+[pr_code_suggestions]
+extra_instructions = """
+Prefer suggestions that fix correctness, memory ordering, ABI or resource-leak problems. Never suggest suppressing a
+warning, adding retries or lengthening a timeout to make a test pass.
+"""
