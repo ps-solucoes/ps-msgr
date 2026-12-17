@@ -407,8 +407,8 @@ syscalls while attached. This is the primitive meant for controlling polling:
 
 - **Change detection:** compare `generation` with the last one consumed.
 - **Freshness:** `now_ns() - timestamp_ns` is the age of the latest value.
-  `now_ns()` MUST use `CLOCK_MONOTONIC` (on Windows, the clock of 9.6, with
-  a negative age clamped to 0), and the C API provides
+  `now_ns()` MUST use `CLOCK_MONOTONIC` (on Windows, the clock of 9.6, where
+  the age is `now > ts ? now - ts : 0`), and the C API provides
   `psmsgr_now_ns()` so that bindings use the same clock.
 - **Adaptive polling:** a reader that knows the writer's nominal period can
   sleep until `timestamp_ns + period` instead of polling blindly. For a
@@ -612,14 +612,15 @@ from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spi
 - Every open uses `FILE_FLAG_OPEN_REPARSE_POINT` and rejects a reparse point
   in place of a channel file (a symbolic link, from its attributes after the
   open) with `PSMSGR_E_SYS` and `ELOOP`. A junction or a directory cannot be
-  opened as a file and fails the open with `ERROR_ACCESS_DENIED`; the
-  library then reads the path's attributes and reports a directory or a
-  reparse point as `ELOOP` too, not `EACCES`.
+  opened as a file: the open fails with `ERROR_ACCESS_DENIED` and the NT
+  status `STATUS_FILE_IS_A_DIRECTORY` (`RtlGetLastNtStatus`), which the
+  library reports as `ELOOP` too, not `EACCES`.
 - A file whose deletion is pending (9.3) counts as missing: an open that
-  fails with `STATUS_DELETE_PENDING` (`RtlGetLastNtStatus`) is `ENOENT`, so
-  a reader stays unattached. Where creating the file then fails because the
-  name still exists, the library retries until the deleting handle has
-  closed.
+  fails with `ERROR_ACCESS_DENIED` and the NT status `STATUS_DELETE_PENDING`
+  is `ENOENT`, so a reader stays unattached. A writer whose create of the
+  name fails that way retries every millisecond for up to 1 s, then fails
+  with `PSMSGR_E_SYS` and `EACCES`: the library's own deleting handles close
+  at once, but another program's might not.
 - `mode` is ignored. The files inherit the access control list of `dir`, so
   access control is that directory's ACL. A process that writes a channel
   needs to create, modify and delete files in `dir`.
@@ -670,8 +671,9 @@ from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spi
   `unlink`) uses POSIX semantics (`FileDispositionInfoEx` with
   `FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`),
   which works while the file is mapped or locked. The name goes when the
-  handle that set the disposition closes; until then, opening the name fails
-  as delete-pending (9.1). So `unlink` closes the data file's deleting
+  handle that set the disposition closes; until then, opening or creating
+  the name fails as delete-pending (9.1), whether or not another process
+  maps the file (`scripts/pdel.c` in the spike). So `unlink` closes the data file's deleting
   handle before it retires the file and wakes its waiters (section 7 step
   2), and deletes the lock file last, through the handle that holds its
   lock: closing that handle removes the name and releases the lock
@@ -735,9 +737,10 @@ static void wake(identity file, uint32_t m)
 }
 ```
 
-Retiring a file (5.2 step 4, section 7 step 2) sets `RETIRED`, increments
-the old file's `notify` and calls `wake` with the old file's identity,
-whether or not the channel is `NO_NOTIFY`, as on Linux. A failed open other
+Retiring a file (5.2 step 4, section 7 step 2) sets `RETIRED`, then
+`m = fetch_add(&old->notify, 1)` and `wake(old_identity, m)`: like publish,
+it wakes the value the waiters sleep on, the one before the increment. It
+does this whether or not the channel is `NO_NOTIFY`, as on Linux. A failed open other
 than "not found" is ignored, as a failed `FUTEX_WAKE` is on Linux; the
 waiters then notice the change at the end of their 1 s slice.
 
@@ -760,10 +763,12 @@ for (;;) {
     if (!h) return PSMSGR_E_SYS;
     atomic_thread_fence(seq_cst);
     if (atomic_load_explicit(&hdr->notify, relaxed) != n) { CloseHandle(h); continue; }
-    DWORD r = WaitForSingleObject(h, min(remaining, next_check - now()));
+    int64_t slice = min(remaining, next_check - now());        // signed: either can have
+    if (slice <= 0) { CloseHandle(h); continue; }              // passed since the checks above
+    DWORD r = WaitForSingleObject(h, ceil_ms(slice));
     CloseHandle(h);
     if (r == WAIT_OBJECT_0 && atomic_load(&hdr->notify) == n)  // set by someone else: 9.7
-        wait_quietly(min(remaining, next_check - now(), 10 ms));
+        wait_quietly(max(0, min(remaining, next_check - now(), 10 ms)));
     else if (r == WAIT_FAILED) return PSMSGR_E_SYS;
 }
 ```
@@ -804,7 +809,8 @@ for (;;) {
   and processes except on hardware with the timer defects that Microsoft
   documents ("Acquiring high-resolution time stamps"). Where it is not, a
   reader can see a `timestamp_ns` slightly ahead of its own `now_ns()`, so
-  an age computed as in 6.4 MUST be clamped at 0 on Windows. It is read in
+  an age computed as in 6.4 MUST compare before subtracting: both values are
+  unsigned. It is read in
   user mode: 78 ns on the spike machine, no syscall. It is imported from
   `api-ms-win-core-realtime-l1-1-1.dll`, which `KERNEL32` does not forward.
 - `created_realtime_ns` comes from `GetSystemTimePreciseAsFileTime`,

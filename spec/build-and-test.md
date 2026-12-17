@@ -597,7 +597,8 @@ used.
     - `RECREATE` and `unlink` while another process maps the channel, and
       an open racing an `unlink` that is held between setting the deletion
       and closing the handle (a test hook): the reader stays unattached
-      (`NODATA`), never `EACCES`.
+      (`NODATA`), never `EACCES`. A writer open against a delete-pending
+      file whose deleting handle stays open fails after 1 s with `EACCES`.
     - `writer_alive` on an empty lock file and after `TerminateProcess`.
     - Lost wake-ups: one writer and 8 waiter processes, each attached
       read-only through the library, which report readiness, counts and
