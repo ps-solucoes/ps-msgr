@@ -751,6 +751,7 @@ next_check = now() + 1 s;
 for (;;) {
     uint32_t n = atomic_load_explicit(&hdr->notify, acquire);  // BEFORE the check
     if (retired) { reattach; continue; }
+    if (config_flags & NO_NOTIFY) return PSMSGR_E_NOTSUP;     // also after a reattach, as on Linux
     if (now() >= next_check) {                                 // orphan detection, 6.2,
         identity_check();                                      // whatever the waits returned
         next_check = now() + 1 s;
@@ -766,10 +767,11 @@ for (;;) {
     int64_t slice = min(remaining, next_check - now());        // signed: either can have
     if (slice <= 0) { CloseHandle(h); continue; }              // passed since the checks above
     DWORD r = WaitForSingleObject(h, ceil_ms(slice));
+    DWORD err = r == WAIT_FAILED ? GetLastError() : 0;         // before CloseHandle can change it
     CloseHandle(h);
+    if (r == WAIT_FAILED) return set_errno(err), PSMSGR_E_SYS;
     if (r == WAIT_OBJECT_0 && atomic_load(&hdr->notify) == n)  // set by someone else: 9.7
         wait_quietly(max(0, min(remaining, next_check - now(), 10 ms)));
-    else if (r == WAIT_FAILED) return PSMSGR_E_SYS;
 }
 ```
 
@@ -795,6 +797,8 @@ for (;;) {
   directory in `writer_open` and keeps the handle in its own handle, so
   there is no process-wide state (c-api.md). As on Linux, there is no
   waiter count, which would need writable reader mappings.
+- Every error is captured with `GetLastError()` right after the call that
+  failed, before any cleanup call, and stored as c-api.md says.
 - The wait is not alertable, and Windows has no signals: `wait` never
   returns `PSMSGR_E_INTR`.
 - An unattached reader retries its attach every 10 ms, as on Linux.
