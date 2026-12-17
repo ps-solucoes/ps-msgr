@@ -74,6 +74,7 @@ endif()
 
 set(PSMSGR_SOURCES
     src/common.c
+    src/os_linux.c
     src/seqcopy.c
     src/state.c
     src/waitset.c)
