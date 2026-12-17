@@ -603,12 +603,16 @@ used.
     - Lost wake-ups: one writer and 8 waiter processes, each attached
       read-only through the library, which report readiness, counts and
       their exit codes to the parent; the parent fails the test on any
-      child failure. A test hook counts the slices that end in a timeout
-      while `notify` has moved before the test's shutdown increment: a lost
-      wake-up surfaces as such a slice (the loop then returns `OK` late,
-      never `TIMEOUT`), so the count MUST be 0. Hooks also place a publish
+      child failure. A lost wake-up surfaces as a slice that ends in a
+      timeout while `notify` has moved (the loop then returns `OK` late,
+      never `TIMEOUT`). A slice can also time out a few microseconds after
+      an increment whose `SetEvent` is still on its way, so the stress run
+      counts only slices that time out at least 200 ms after `notify`
+      moved past their value, from a test hook in which the writer stamps
+      each increment; that count MUST be 0, and it never sees the shutdown
+      increment. The exact proof is deterministic: hooks place a publish
       before the event's create, between the create and the re-check, and
-      after the re-check, each of which MUST wake the waiter without a
+      after the re-check, and each MUST wake the waiter without a
       timeout.
     - A second waiter opening the event a first one created, under the
       event's security descriptor.

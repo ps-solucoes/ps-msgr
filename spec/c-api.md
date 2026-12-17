@@ -26,9 +26,10 @@ Status: **final**. Protocol semantics are defined in
   `O_CLOEXEC`; on Windows, no handle is inheritable.
 - Nothing allocates or takes a lock on the hot path (`publish`,
   `begin`/`commit`, `read`, `peek`). All allocation happens in `*_open`.
-- `read` and `peek` make no syscalls while attached. `publish`/`commit`
-  make at most two: the notify wake, and `clock_gettime` where the vDSO
-  can't serve it (always on the AM335x, about 1.3 µs; see
+- `read` and `peek` make no syscalls while attached. On Linux,
+  `publish`/`commit` make at most two: the notify wake, and
+  `clock_gettime` where the vDSO can't serve it (always on the AM335x,
+  about 1.3 µs; see
   state-channel.md §8). On Windows they make one when nobody waits (the
   event lookup) and three when someone does, and none on a `NO_NOTIFY`
   channel; the clock needs no syscall there (state-channel.md §9.5, §9.6).

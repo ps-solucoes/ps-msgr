@@ -30,10 +30,10 @@ RFC 2119. Sections marked *non-normative* are guidance only.
   (`libpsmsgr`). The Python and C# packages are thin bindings over it; they
   MUST NOT reimplement the shared-memory protocol.
 - Readers never block the writer, and the writer never blocks on readers.
-- No syscalls on the read/peek hot path. Publish makes at most two: one
-  optional futex wake, and `clock_gettime` where the vDSO can't serve it
-  (the case on the AM335x). On Windows: one event lookup when nobody waits,
-  three calls when someone does.
+- No syscalls on the read/peek hot path. On Linux, publish makes at most
+  two: one optional futex wake, and `clock_gettime` where the vDSO can't
+  serve it (the case on the AM335x). On Windows it makes at most three: one
+  event lookup when nobody waits, three calls when someone does.
 - Correct on multi-core and weakly ordered CPUs too (x86-64 and AArch64
   development machines, CI runners, other boards), even though the primary
   target is single-core.
