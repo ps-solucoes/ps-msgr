@@ -1313,16 +1313,20 @@ static int two_fds_child(void)
     struct rlimit rl;
     if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
         return 2;
-    rl.rlim_cur = 256;
-    if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+    if (rl.rlim_cur > 256) {
+        rl.rlim_cur = 256;
+        if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+            return 2;
+    }
+    int fds[2] = { -1, -1 }; /* the last two duplicates */
+    for (int fd; (fd = dup(STDERR_FILENO)) >= 0;) {
+        fds[0] = fds[1];
+        fds[1] = fd;
+    }
+    if (errno != EMFILE || fds[0] < 0)
         return 2;
-    int last = -1;
-    for (int fd; (fd = dup(STDERR_FILENO)) >= 0;)
-        last = fd;
-    if (errno != EMFILE || last < 1)
-        return 2;
-    (void)close(last);
-    (void)close(last - 1);
+    (void)close(fds[0]);
+    (void)close(fds[1]);
 
     int rc = open_writer(CHAN, 32, 3, PSMSGR_STATE_RECREATE, &w);
     return rc == PSMSGR_OK && psmsgr_state_writer_capacity(w) == 32 ? 0 : 1;
@@ -1332,6 +1336,7 @@ static void recreate_with_two_fds(void **state)
 {
     fflush(NULL);
     pid_t pid = fork();
+    assert_true(pid >= 0);
     if (pid == 0)
         _exit(two_fds_child());
     int status = 0;
