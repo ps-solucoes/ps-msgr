@@ -2,6 +2,7 @@
 #include <psmsgr/psmsgr.h>
 
 #include "internal.h"
+#include "os.h"
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
                "ps-msgr channel files are little-endian; big-endian hosts are unsupported");
@@ -34,5 +35,5 @@ const char *psmsgr_strerror(int code)
 
 uint64_t psmsgr_now_ns(void)
 {
-    return psmi_clock_ns(CLOCK_MONOTONIC);
+    return psmi_mono_ns();
 }

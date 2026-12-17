@@ -5,7 +5,9 @@
  */
 #include <psmsgr/waitset.h>
 
+#include "futex.h"
 #include "internal.h"
+#include "os.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -128,7 +130,7 @@ int psmsgr_waitset_open(psmsgr_waitset **out)
         errno = e;
         return e == ENOSYS || e == EPERM ? PSMSGR_E_NOTSUP : PSMSGR_E_SYS;
     }
-    ws->check_ns = psmi_clock_ns(CLOCK_MONOTONIC) + WAIT_SLICE_NS;
+    ws->check_ns = psmi_mono_ns() + WAIT_SLICE_NS;
     *out = ws;
     return PSMSGR_OK;
 }
@@ -279,9 +281,8 @@ int psmsgr_waitset_wait(psmsgr_waitset *ws, int32_t timeout_ms, psmsgr_waitset_e
         *n = 0;
     if (ws == NULL || events == NULL || cap == 0 || n == NULL)
         return PSMSGR_E_INVAL;
-    uint64_t deadline = timeout_ms < 0
-                            ? UINT64_MAX
-                            : psmi_clock_ns(CLOCK_MONOTONIC) + (uint64_t)timeout_ms * NS_PER_MS;
+    uint64_t deadline =
+        timeout_ms < 0 ? UINT64_MAX : psmi_mono_ns() + (uint64_t)timeout_ms * NS_PER_MS;
     ws_lock(ws);
     if (ws->waiting) {
         ws_unlock(ws);
@@ -293,7 +294,7 @@ int psmsgr_waitset_wait(psmsgr_waitset *ws, int32_t timeout_ms, psmsgr_waitset_e
         /* Loaded BEFORE the scan and the wake check: a kick after this makes
          * futex_waitv return at once (§6.7). */
         uint32_t k = __atomic_load_n(&ws->kick, __ATOMIC_SEQ_CST);
-        uint64_t now = psmi_clock_ns(CLOCK_MONOTONIC);
+        uint64_t now = psmi_mono_ns();
         uint32_t nwv;
         uint64_t timer = scan(ws, now, events, cap, n, &nwv);
         if (__atomic_exchange_n(&ws->wake_pending, 0, __ATOMIC_SEQ_CST) != 0 || *n > 0) {

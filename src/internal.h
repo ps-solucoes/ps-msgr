@@ -12,28 +12,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <sys/syscall.h>
-#include <time.h>
 
 #define WAIT_SLICE_NS      UINT64_C(1000000000) /* orphan check at least once per second */
 #define UNATTACHED_POLL_NS UINT64_C(10000000)   /* unattached wait: retry attach every 10 ms */
 #define NS_PER_MS          UINT64_C(1000000)
-
-/* 32-bit arches have a separate futex syscall taking the 64-bit
- * struct __kernel_timespec; 64-bit arches only have the one. */
-#ifdef SYS_futex_time64
-#define PSMI_SYS_FUTEX SYS_futex_time64
-#else
-#define PSMI_SYS_FUTEX SYS_futex
-#endif
-
-static inline uint64_t psmi_clock_ns(clockid_t clock)
-{
-    struct timespec ts;
-    /* Cannot fail for the clocks used here with a valid pointer. */
-    (void)clock_gettime(clock, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
-}
 
 /* memcpy for the racy side of a seqlock (state-channel.md §5.4). Defined in
  * its own translation unit so that, without LTO, the compiler can neither

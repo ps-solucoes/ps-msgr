@@ -7,23 +7,11 @@
 
 #include "internal.h"
 #include "layout.h"
+#include "os.h"
 
-#include <dirent.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <linux/futex.h>
-#include <linux/time_types.h>
-#include <sched.h>
 #include <stdbool.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/random.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 
 #define READ_RETRIES   64
 #define ATTACH_RETRIES 2
@@ -59,34 +47,10 @@ static inline void seq_fence_acquire(void)
 #pragma GCC diagnostic pop
 #endif
 
-/* Closes fd without clobbering errno. */
-static void close_keep_errno(int fd)
-{
-    int e = errno;
-    (void)close(fd);
-    errno = e;
-}
-
 /* 0 is never a valid generation (§6.5). */
 static uint32_t next_generation(uint32_t gen)
 {
     return gen == UINT32_MAX ? 1 : gen + 1;
-}
-
-/* Shared (not _PRIVATE) futex: waiters and the writer map the same file. */
-static void futex_wake_all(uint32_t *addr)
-{
-    (void)syscall(PSMI_SYS_FUTEX, addr, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
-}
-
-/* Relative timeout, measured on CLOCK_MONOTONIC. Works on read-only mappings. */
-static int futex_wait(const uint32_t *addr, uint32_t expected, uint64_t timeout_ns)
-{
-    struct __kernel_timespec ts = {
-        .tv_sec = (__kernel_time64_t)(timeout_ns / 1000000000u),
-        .tv_nsec = (long long)(timeout_ns % 1000000000u),
-    };
-    return (int)syscall(PSMI_SYS_FUTEX, addr, FUTEX_WAIT, expected, &ts, NULL, 0);
 }
 
 /* §2: [A-Za-z0-9_-][A-Za-z0-9_.-]{0,63} */
@@ -105,47 +69,6 @@ static bool name_valid(const char *name)
     return true;
 }
 
-/* ---- paths ---------------------------------------------------------------- */
-
-/* §2. The directory is resolved once, when a handle opens. */
-typedef struct paths {
-    char *dir;
-    char *data;            /* <dir>/psmsgr.<name>.state */
-    char *lock;            /* <dir>/psmsgr.<name>.lock  */
-    const char *data_base; /* psmsgr.<name>.state, inside data */
-} paths;
-
-static int paths_init(paths *p, const char *dir, const char *name)
-{
-    if (dir == NULL) {
-        const char *env = getenv("PSMSGR_DIR");
-        dir = (env != NULL && env[0] != '\0') ? env : "/dev/shm";
-    }
-    size_t dlen = strlen(dir), nlen = strlen(name);
-    size_t data_len = dlen + sizeof "/psmsgr." - 1 + nlen + sizeof ".state" - 1;
-    size_t lock_len = dlen + sizeof "/psmsgr." - 1 + nlen + sizeof ".lock" - 1;
-    char *buf = malloc(dlen + 1 + data_len + 1 + lock_len + 1);
-    if (buf == NULL)
-        return PSMSGR_E_SYS;
-    p->dir = buf;
-    memcpy(p->dir, dir, dlen + 1);
-    p->data = p->dir + dlen + 1;
-    memcpy(p->data, dir, dlen);
-    memcpy(p->data + dlen, "/psmsgr.", 8);
-    memcpy(p->data + dlen + 8, name, nlen);
-    memcpy(p->data + dlen + 8 + nlen, ".state", sizeof ".state");
-    p->lock = p->data + data_len + 1;
-    memcpy(p->lock, p->data, dlen + 8 + nlen);
-    memcpy(p->lock + dlen + 8 + nlen, ".lock", sizeof ".lock");
-    p->data_base = p->data + dlen + 1;
-    return PSMSGR_OK;
-}
-
-static void paths_free(paths *p)
-{
-    free(p->dir);
-}
-
 /* ---- header validation (§6.1) --------------------------------------------- */
 
 /* `h` is a private copy, so the values checked are the values used. */
@@ -159,123 +82,89 @@ static bool header_valid(const psmi_header *h, uint64_t file_bytes)
            psmi_file_size(h->slot_count, h->slot_stride) <= file_bytes;
 }
 
-/* Reads the header of an open data file into `h`. Returns OK, FORMAT (not a
- * regular file, too short) or SYS. */
-static int read_header(int fd, struct stat *st, psmi_header *h)
+/* Reads the header of an open data file into `h`, with the file's identity
+ * and size. Returns OK, FORMAT (not a regular file, too short) or SYS. */
+static int read_header(psmi_file f, psmi_identity *id, uint64_t *size, psmi_header *h)
 {
-    if (fstat(fd, st) != 0)
-        return PSMSGR_E_SYS;
-    if (!S_ISREG(st->st_mode) || st->st_size < (off_t)sizeof *h)
+    bool regular;
+    int rc = psmi_file_stat(f, id, size, &regular);
+    if (rc != PSMSGR_OK)
+        return rc;
+    if (!regular || *size < sizeof *h)
         return PSMSGR_E_FORMAT;
-    ssize_t n = pread(fd, h, sizeof *h, 0);
-    if (n < 0)
-        return PSMSGR_E_SYS;
-    return n == (ssize_t)sizeof *h ? PSMSGR_OK : PSMSGR_E_FORMAT;
+    size_t n;
+    if ((rc = psmi_file_read_prefix(f, h, sizeof *h, &n)) != PSMSGR_OK)
+        return rc;
+    return n == sizeof *h ? PSMSGR_OK : PSMSGR_E_FORMAT;
 }
 
-/* §5.2 step 4 / §7: tells attached readers and waiters to reattach. */
-static void retire(psmi_header *h)
+/* §5.2 step 4 / §7: tells attached readers and waiters of the file `id` to
+ * reattach. */
+static void retire(psmi_header *h, const psmi_identity *id)
 {
     __atomic_fetch_or(&h->state, PSMI_STATE_RETIRED, __ATOMIC_RELEASE);
-    __atomic_fetch_add(&h->notify, 1, __ATOMIC_RELEASE);
-    futex_wake_all(&h->notify);
+    psmi_notify_file(id, &h->notify);
 }
 
 /* ---- writer lock (§4) ----------------------------------------------------- */
 
-static bool same_file(const struct stat *a, const struct stat *b)
-{
-    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
-}
-
-/* True if `path` still names the inode open as `fd`. On error returns false
+/* True if `path` still names the file open as `f`. On error returns false
  * with *err set to PSMSGR_E_SYS; a missing path is not an error. */
-static bool names_inode(const char *path, int fd, int *err)
+static bool names_file(const psmi_char *path, psmi_file f, int *err)
 {
-    struct stat fs, ps;
-    *err = PSMSGR_OK;
-    if (fstat(fd, &fs) != 0) {
-        *err = PSMSGR_E_SYS;
+    psmi_identity fid, pid;
+    uint64_t size;
+    bool regular;
+    *err = psmi_file_stat(f, &fid, &size, &regular);
+    if (*err != PSMSGR_OK)
+        return false;
+    int rc = psmi_path_identity(path, &pid);
+    if (rc != PSMSGR_OK) {
+        if (rc != PSMSGR_E_NODATA)
+            *err = rc;
         return false;
     }
-    if (lstat(path, &ps) != 0) {
-        if (errno != ENOENT)
-            *err = PSMSGR_E_SYS;
-        return false;
-    }
-    return same_file(&fs, &ps);
+    return psmi_identity_equal(&fid, &pid);
 }
 
-/* Opens or creates the lock file, takes the OFD write lock and verifies that
- * the path still names the locked inode, starting over if it does not. */
-static int lock_channel(const char *path, mode_t mode, int *out)
+/* Opens or creates the lock file, takes the writer lock and verifies that
+ * the path still names the locked file, starting over if it does not. */
+static int lock_channel(const psmi_char *path, uint32_t mode, psmi_file *out)
 {
     for (;;) {
-        /* O_EXCL first so the mode can be set exactly; opening an existing
-         * file without O_CREAT also sidesteps fs.protected_regular. */
-        bool created = true;
-        int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-        if (fd < 0 && errno == EEXIST) {
-            created = false;
-            fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-            if (fd < 0 && errno == ENOENT)
-                continue; /* unlinked in between */
-        }
-        if (fd < 0)
-            return PSMSGR_E_SYS;
-        if (created && fchmod(fd, mode) != 0) {
-            close_keep_errno(fd);
-            return PSMSGR_E_SYS;
-        }
+        psmi_file f;
+        int rc = psmi_lock_open(path, mode, &f);
+        if (rc != PSMSGR_OK)
+            return rc;
 
         if (psmi_test_lock_opened != NULL)
             psmi_test_lock_opened();
 
         int err;
-        struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
-        if (fcntl(fd, F_OFD_SETLK, &fl) != 0) {
-            if (errno != EAGAIN && errno != EACCES) {
-                close_keep_errno(fd);
-                return PSMSGR_E_SYS;
-            }
+        rc = psmi_lock_try(f);
+        if (rc == PSMSGR_E_WRITER_EXISTS) {
             /* Held by someone. If the path moved on (an unlink holding the
-             * old inode), the holder is not a writer of this channel. */
-            bool current = names_inode(path, fd, &err);
-            close_keep_errno(fd);
+             * old file), the holder is not a writer of this channel. */
+            bool current = names_file(path, f, &err);
+            psmi_file_close(f);
             if (err != PSMSGR_OK)
                 return err;
             if (current)
                 return PSMSGR_E_WRITER_EXISTS;
             continue;
         }
-        if (names_inode(path, fd, &err)) {
-            *out = fd;
+        if (rc != PSMSGR_OK) {
+            psmi_file_close(f);
+            return rc;
+        }
+        if (names_file(path, f, &err)) {
+            *out = f;
             return PSMSGR_OK;
         }
-        close_keep_errno(fd);
+        psmi_file_close(f);
         if (err != PSMSGR_OK)
             return err;
     }
-}
-
-/* §5.1 step 3. Only exact psmsgr.<name>.state.tmp.XXXXXX names: a longer
- * suffix belongs to another channel (e.g. one named "<name>.state.tmp.a"). */
-static void remove_stale_tmp(const paths *p)
-{
-    DIR *d = opendir(p->dir);
-    if (d == NULL)
-        return; /* best effort */
-    size_t blen = strlen(p->data_base);
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        const char *n = e->d_name;
-        if (strncmp(n, p->data_base, blen) != 0 || strncmp(n + blen, ".tmp.", 5) != 0)
-            continue;
-        const char *suffix = n + blen + 5;
-        if (strlen(suffix) == 6 && strchr(suffix, '.') == NULL)
-            (void)unlinkat(dirfd(d), n, 0);
-    }
-    (void)closedir(d);
 }
 
 /* ---- options -------------------------------------------------------------- */
@@ -322,7 +211,7 @@ static int load_options(const psmsgr_state_options *opt, psmsgr_state_options *o
             o->dir = opt->dir;
     }
     if (o->capacity > PSMSGR_STATE_MAX_CAPACITY || o->slot_count < PSMI_MIN_SLOTS ||
-        o->slot_count > PSMI_MAX_SLOTS || (o->mode & ~07777u) != 0 ||
+        o->slot_count > PSMI_MAX_SLOTS || !psmi_mode_valid(o->mode) ||
         (o->flags & ~(uint32_t)(PSMSGR_STATE_RECREATE | PSMSGR_STATE_NO_NOTIFY)) != 0 ||
         (o->dir != NULL && o->dir[0] == '\0'))
         return PSMSGR_E_INVAL;
@@ -342,7 +231,8 @@ struct psmsgr_state_writer {
     uint32_t gen;       /* generation of the next publish */
     uint32_t open_slot; /* slot of an open begin, or NONE */
     uint32_t open_seq;  /* its (even) seq before the begin */
-    int lock_fd;
+    psmi_waker waker;
+    psmi_file lock;
 };
 
 static psmi_slot *writer_slot(const psmsgr_state_writer *w, uint32_t i)
@@ -358,80 +248,68 @@ static uint32_t config_flags_of(const psmsgr_state_options *o)
 /* First generation of a file with no value yet (§5.2). Random, so that a
  * reader's last generation from a file this one replaced (or from before an
  * unlink) is unlikely to match it. Needs no cryptographic quality. */
-static uint32_t random_generation(void)
+static int random_generation(uint32_t *gen)
 {
     uint32_t g;
-    if (getrandom(&g, sizeof g, GRND_INSECURE) != (ssize_t)sizeof g) {
-        /* Kernels before 5.6 lack GRND_INSECURE: mix the clocks and the pid. */
-        uint64_t x = psmi_clock_ns(CLOCK_MONOTONIC) ^ (psmi_clock_ns(CLOCK_REALTIME) << 17) ^
-                     (uint64_t)getpid();
-        x ^= x >> 33;
-        x *= UINT64_C(0xff51afd7ed558ccd);
-        x ^= x >> 33;
-        g = (uint32_t)x;
-    }
-    return g != 0 ? g : 1;
+    int rc = psmi_random_u32(&g);
+    if (rc != PSMSGR_OK)
+        return rc;
+    *gen = g != 0 ? g : 1;
+    return PSMSGR_OK;
 }
 
 /* Generation following the latest value of a mapped file; `stride` and
  * `latest` have been validated. */
-static uint32_t carried_generation(const psmi_header *map, uint32_t stride, uint32_t latest)
+static int carried_generation(const psmi_header *map, uint32_t stride, uint32_t latest,
+                              uint32_t *gen)
 {
     if (latest == PSMI_LATEST_NONE)
-        return random_generation();
+        return random_generation(gen);
     const psmi_slot *s = (const psmi_slot *)((const unsigned char *)map + PSMI_HEADER_SIZE +
                                              (size_t)latest * stride);
-    return next_generation(s->generation);
+    *gen = next_generation(s->generation);
+    return PSMSGR_OK;
 }
 
-/* `geom` is the validated (or just written) header copy. */
-static void writer_attach(psmsgr_state_writer *w, psmi_header *map, size_t map_size,
-                          const psmi_header *geom, uint32_t latest, uint32_t gen)
+/* `geom` is the validated (or just written) header copy; id is the data
+ * file's identity. */
+static int writer_attach(psmsgr_state_writer *w, const psmi_identity *id, psmi_header *map,
+                         size_t map_size, const psmi_header *geom, uint32_t latest, uint32_t gen)
 {
+    bool notify = (geom->config_flags & PSMI_CONFIG_NO_NOTIFY) == 0;
+    if (notify) {
+        int rc = psmi_waker_init(&w->waker, id);
+        if (rc != PSMSGR_OK)
+            return rc;
+    }
     w->hdr = map;
     w->map_size = map_size;
     w->slot_count = geom->slot_count;
     w->slot_stride = geom->slot_stride;
     w->capacity = geom->capacity;
-    w->notify = (geom->config_flags & PSMI_CONFIG_NO_NOTIFY) == 0;
+    w->notify = notify;
     w->latest = latest;
     w->gen = gen;
     w->open_slot = PSMI_LATEST_NONE;
+    return PSMSGR_OK;
 }
 
 /* §5.2: builds a complete file under a temporary name and renames it into
  * place, so readers only ever open initialized files. Retires `old` (a
- * mapping of the replaced file's header, may be NULL) on success. */
-static int create_file(psmsgr_state_writer *w, const psmsgr_state_options *o, const paths *p,
-                       psmi_header *old, uint32_t gen)
+ * mapping of the replaced file's header, may be NULL; old_id is its
+ * identity) on success. */
+static int create_file(psmsgr_state_writer *w, const psmsgr_state_options *o, const psmi_paths *p,
+                       psmi_header *old, const psmi_identity *old_id, uint32_t gen)
 {
-    size_t tlen = strlen(p->data) + sizeof ".tmp.XXXXXX";
-    char *tmp = malloc(tlen);
-    if (tmp == NULL)
-        return PSMSGR_E_SYS;
-    memcpy(tmp, p->data, tlen - sizeof ".tmp.XXXXXX");
-    memcpy(tmp + tlen - sizeof ".tmp.XXXXXX", ".tmp.XXXXXX", sizeof ".tmp.XXXXXX");
-
-    int fd = mkostemp(tmp, O_CLOEXEC);
-    if (fd < 0) {
-        free(tmp);
-        return PSMSGR_E_SYS;
-    }
-
     uint32_t stride = psmi_slot_stride(o->capacity);
     size_t size = (size_t)psmi_file_size(o->slot_count, stride);
-    void *map = MAP_FAILED;
-    int e;
-    if (fchmod(fd, (mode_t)o->mode) != 0)
-        goto fail;
-    /* Mandatory: a store to an unbacked tmpfs page on a full tmpfs raises
-     * SIGBUS in every process mapping the file. */
-    if ((e = posix_fallocate(fd, 0, (off_t)size)) != 0) {
-        errno = e;
-        goto fail;
-    }
-    map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
-    if (map == MAP_FAILED)
+    psmi_tmp t;
+    int rc = psmi_tmp_create(p, o->mode, size, &t);
+    if (rc != PSMSGR_OK)
+        return rc;
+
+    void *map = NULL;
+    if ((rc = psmi_map(t.f, size, PSMI_RW, true, &map)) != PSMSGR_OK)
         goto fail;
 
     /* The file is fresh and therefore zero: slots, reserved bytes, state
@@ -448,44 +326,52 @@ static int create_file(psmsgr_state_writer *w, const psmsgr_state_options *o, co
     h->payload_type = o->payload_type;
     h->config_flags = config_flags_of(o);
     h->latest = PSMI_LATEST_NONE;
-    h->created_realtime_ns = psmi_clock_ns(CLOCK_REALTIME);
+    h->created_realtime_ns = psmi_real_ns();
 
-    if (rename(tmp, p->data) != 0)
+    /* Everything that can fail happens before the install: once the file is
+     * in place, the open must succeed. */
+    if ((rc = writer_attach(w, &t.id, h, size, h, PSMI_LATEST_NONE, gen)) != PSMSGR_OK)
         goto fail;
-    (void)close(fd);
-    free(tmp);
+    if ((rc = psmi_tmp_install(&t, p)) != PSMSGR_OK) {
+        if (w->notify)
+            psmi_waker_fini(&w->waker);
+        goto fail;
+    }
+    psmi_tmp_close(&t, false);
 
     if (old != NULL)
-        retire(old);
-    writer_attach(w, h, size, h, PSMI_LATEST_NONE, gen);
+        retire(old, old_id);
     return PSMSGR_OK;
 
 fail:
-    e = errno;
-    if (map != MAP_FAILED)
-        (void)munmap(map, size);
-    (void)close(fd);
-    (void)unlink(tmp);
-    free(tmp);
-    errno = e;
-    return PSMSGR_E_SYS;
+    if (map != NULL)
+        psmi_unmap(map, size);
+    psmi_tmp_close(&t, true);
+    return rc;
 }
 
 /* §5.1 step 4: create, reuse, recreate or refuse. */
-static int open_data(psmsgr_state_writer *w, const psmsgr_state_options *o, const paths *p)
+static int open_data(psmsgr_state_writer *w, const psmsgr_state_options *o, const psmi_paths *p)
 {
-    int fd = open(p->data, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0)
-        return errno == ENOENT ? create_file(w, o, p, NULL, random_generation()) : PSMSGR_E_SYS;
+    psmi_file f;
+    int rc = psmi_file_open(p->data, PSMI_RW, &f);
+    if (rc == PSMSGR_E_NODATA) {
+        uint32_t gen;
+        rc = random_generation(&gen);
+        return rc == PSMSGR_OK ? create_file(w, o, p, NULL, NULL, gen) : rc;
+    }
+    if (rc != PSMSGR_OK)
+        return rc;
 
-    struct stat st;
+    psmi_identity id;
+    uint64_t file_size;
     psmi_header h;
-    int rc = read_header(fd, &st, &h);
+    rc = read_header(f, &id, &file_size, &h);
     if (rc == PSMSGR_E_SYS) {
-        close_keep_errno(fd);
+        psmi_file_close(f);
         return rc;
     }
-    bool valid = rc == PSMSGR_OK && header_valid(&h, (uint64_t)st.st_size);
+    bool valid = rc == PSMSGR_OK && header_valid(&h, file_size);
 
     /* Map the whole file if it is valid, else just the header if it has our
      * magic (so it can be retired), else nothing. */
@@ -494,14 +380,14 @@ static int open_data(psmsgr_state_writer *w, const psmsgr_state_options *o, cons
                                                                    : 0;
     psmi_header *old = NULL;
     if (map_size != 0) {
-        void *m = mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (m == MAP_FAILED) {
-            close_keep_errno(fd);
-            return PSMSGR_E_SYS;
+        void *m;
+        if ((rc = psmi_map(f, map_size, PSMI_RW, false, &m)) != PSMSGR_OK) {
+            psmi_file_close(f);
+            return rc;
         }
         old = m;
     }
-    (void)close(fd);
+    psmi_file_close(f); /* before a create needs a file of its own */
 
     uint32_t latest = valid ? load_acquire(&old->latest) : PSMI_LATEST_NONE;
     if (valid && !psmi_latest_valid(latest, h.slot_count))
@@ -509,27 +395,36 @@ static int open_data(psmsgr_state_writer *w, const psmsgr_state_options *o, cons
     if (latest != PSMI_LATEST_NONE)
         latest = psmi_latest_slot(latest);
 
+    /* Only a create or a reuse needs the generation: a failure to get one
+     * does not hide a refusal. */
+    uint32_t gen = 0;
+    int gen_rc =
+        valid ? carried_generation(old, h.slot_stride, latest, &gen) : random_generation(&gen);
     bool recreate = (o->flags & PSMSGR_STATE_RECREATE) != 0;
-    uint32_t gen = valid ? carried_generation(old, h.slot_stride, latest) : random_generation();
+    bool replace;
     if (!valid) {
-        rc = recreate ? create_file(w, o, p, old, gen) : PSMSGR_E_FORMAT;
+        replace = recreate;
+        rc = PSMSGR_E_FORMAT;
     } else if ((load_acquire(&old->state) & PSMI_STATE_RETIRED) != 0) {
-        /* Left retired by an interrupted unlink: as good as absent. */
-        rc = create_file(w, o, p, old, gen);
+        replace = true; /* left retired by an interrupted unlink: as good as absent */
     } else if (h.capacity != o->capacity || h.slot_count != o->slot_count ||
                h.payload_type != o->payload_type || h.config_flags != config_flags_of(o)) {
-        rc = recreate ? create_file(w, o, p, old, gen) : PSMSGR_E_MISMATCH;
+        replace = recreate;
+        rc = PSMSGR_E_MISMATCH;
     } else if (h.version_minor != PSMI_VERSION_MINOR) {
-        /* Replaced automatically; readers follow the retire. */
-        rc = create_file(w, o, p, old, gen);
+        replace = true; /* replaced automatically; readers follow the retire */
     } else {
         /* §5.3 reuse. A slot left odd by a crashed publish stays odd: its
          * payload may be partial. It is the slot the next publish writes. */
-        writer_attach(w, old, map_size, &h, latest, gen);
-        return PSMSGR_OK;
+        rc = gen_rc != PSMSGR_OK ? gen_rc : writer_attach(w, &id, old, map_size, &h, latest, gen);
+        if (rc != PSMSGR_OK)
+            psmi_unmap(old, map_size);
+        return rc;
     }
+    if (replace)
+        rc = gen_rc != PSMSGR_OK ? gen_rc : create_file(w, o, p, old, &id, gen);
     if (old != NULL)
-        (void)munmap(old, map_size);
+        psmi_unmap(old, map_size);
     return rc;
 }
 
@@ -546,30 +441,30 @@ int psmsgr_state_writer_open(const char *name, const psmsgr_state_options *opt,
     if (!name_valid(name))
         return PSMSGR_E_INVAL;
 
-    paths p;
-    if ((rc = paths_init(&p, o.dir, name)) != PSMSGR_OK)
+    psmi_paths p;
+    if ((rc = psmi_paths_init(&p, o.dir, name)) != PSMSGR_OK)
         return rc;
     psmsgr_state_writer *w = calloc(1, sizeof *w);
     if (w == NULL) {
-        paths_free(&p);
-        return PSMSGR_E_SYS;
+        psmi_paths_free(&p);
+        return psmi_error_nomem();
     }
 
-    rc = lock_channel(p.lock, (mode_t)o.mode, &w->lock_fd);
+    rc = lock_channel(p.lock, o.mode, &w->lock);
     if (rc == PSMSGR_OK) {
-        remove_stale_tmp(&p);
+        psmi_tmp_sweep(&p);
         rc = open_data(w, &o, &p);
         if (rc != PSMSGR_OK)
-            close_keep_errno(w->lock_fd);
+            psmi_file_close(w->lock);
     }
-    paths_free(&p);
+    psmi_paths_free(&p);
     if (rc != PSMSGR_OK) {
-        int e = errno;
+        int e = psmi_error_save();
         free(w);
-        errno = e;
+        psmi_error_restore(e);
         return rc;
     }
-    w->hdr->writer_pid = (uint32_t)getpid();
+    w->hdr->writer_pid = psmi_pid();
     *out = w;
     return PSMSGR_OK;
 }
@@ -579,8 +474,10 @@ void psmsgr_state_writer_close(psmsgr_state_writer *w)
     if (w == NULL)
         return;
     /* An open begin is aborted implicitly: its slot stays odd. */
-    (void)munmap(w->hdr, w->map_size);
-    (void)close(w->lock_fd); /* releases the OFD lock */
+    if (w->notify)
+        psmi_waker_fini(&w->waker);
+    psmi_unmap(w->hdr, w->map_size);
+    psmi_file_close(w->lock); /* releases the writer lock */
     free(w);
 }
 
@@ -616,15 +513,13 @@ static uint32_t commit_slot(psmsgr_state_writer *w, uint32_t len)
     uint32_t gen = w->gen;
     s->generation = gen;
     s->length = len;
-    s->timestamp_ns = psmi_clock_ns(CLOCK_MONOTONIC);
+    s->timestamp_ns = psmi_mono_ns();
     __atomic_store_n(&s->seq, w->open_seq + 2, __ATOMIC_RELEASE);
     __atomic_store_n(&w->hdr->latest, psmi_latest(i, w->open_seq + 2), __ATOMIC_RELEASE);
     w->latest = i;
     w->open_slot = PSMI_LATEST_NONE;
-    if (w->notify) {
-        __atomic_fetch_add(&w->hdr->notify, 1, __ATOMIC_RELEASE);
-        futex_wake_all(&w->hdr->notify);
-    }
+    if (w->notify)
+        psmi_notify(&w->waker, &w->hdr->notify);
     w->gen = next_generation(gen);
     return gen;
 }
@@ -693,9 +588,8 @@ struct psmsgr_state_reader {
     uint32_t payload_type;
     uint32_t config_flags;
     bool announce; /* next info carries PSMSGR_INFO_ATTACHED */
-    dev_t dev;
-    ino_t ino;
-    paths paths;
+    psmi_identity id;
+    psmi_paths paths;
 };
 
 int psmsgr_state_reader_open(const char *name, const char *dir, psmsgr_state_reader **out)
@@ -707,11 +601,13 @@ int psmsgr_state_reader_open(const char *name, const char *dir, psmsgr_state_rea
         return PSMSGR_E_INVAL;
     psmsgr_state_reader *r = calloc(1, sizeof *r);
     if (r == NULL)
-        return PSMSGR_E_SYS;
-    if (paths_init(&r->paths, dir, name) != PSMSGR_OK) {
+        return psmi_error_nomem();
+    int rc = psmi_paths_init(&r->paths, dir, name);
+    if (rc != PSMSGR_OK) {
+        int e = psmi_error_save();
         free(r);
-        errno = ENOMEM;
-        return PSMSGR_E_SYS;
+        psmi_error_restore(e);
+        return rc;
     }
     *out = r;
     return PSMSGR_OK;
@@ -719,7 +615,7 @@ int psmsgr_state_reader_open(const char *name, const char *dir, psmsgr_state_rea
 
 static void detach(psmsgr_state_reader *r)
 {
-    (void)munmap((void *)(uintptr_t)r->hdr, r->map_size);
+    psmi_unmap((void *)(uintptr_t)r->hdr, r->map_size);
     r->hdr = NULL;
 }
 
@@ -729,28 +625,29 @@ void psmsgr_state_reader_close(psmsgr_state_reader *r)
         return;
     if (r->hdr != NULL)
         detach(r);
-    paths_free(&r->paths);
+    psmi_paths_free(&r->paths);
     free(r);
 }
 
 /* §6.1. An attached reader holds no file descriptor. */
 static int attach(psmsgr_state_reader *r)
 {
-    int fd = open(r->paths.data, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0)
-        return errno == ENOENT ? PSMSGR_E_NODATA : PSMSGR_E_SYS;
+    psmi_file f;
+    int rc = psmi_file_open(r->paths.data, PSMI_RO, &f);
+    if (rc != PSMSGR_OK)
+        return rc;
 
-    struct stat st;
+    psmi_identity id;
+    uint64_t file_size;
     psmi_header h;
-    int rc = read_header(fd, &st, &h);
-    if (rc == PSMSGR_OK && !header_valid(&h, (uint64_t)st.st_size))
+    rc = read_header(f, &id, &file_size, &h);
+    if (rc == PSMSGR_OK && !header_valid(&h, file_size))
         rc = PSMSGR_E_FORMAT;
     if (rc == PSMSGR_OK) {
         size_t size = (size_t)psmi_file_size(h.slot_count, h.slot_stride);
-        void *m = mmap(NULL, size, PROT_READ, MAP_SHARED | MAP_POPULATE, fd, 0);
-        if (m == MAP_FAILED) {
-            rc = PSMSGR_E_SYS;
-        } else {
+        void *m;
+        rc = psmi_map(f, size, PSMI_RO, true, &m);
+        if (rc == PSMSGR_OK) {
             r->hdr = m;
             r->map_size = size;
             r->slot_count = h.slot_count;
@@ -758,12 +655,11 @@ static int attach(psmsgr_state_reader *r)
             r->capacity = h.capacity;
             r->payload_type = h.payload_type;
             r->config_flags = h.config_flags;
-            r->dev = st.st_dev;
-            r->ino = st.st_ino;
+            r->id = id;
             r->announce = true;
         }
     }
-    close_keep_errno(fd);
+    psmi_file_close(f);
     return rc;
 }
 
@@ -797,12 +693,13 @@ int psmi_reader_identity_check(psmsgr_state_reader *r)
 {
     if (r->hdr == NULL)
         return PSMSGR_OK;
-    struct stat st;
-    if (lstat(r->paths.data, &st) == 0) {
-        if (st.st_dev == r->dev && st.st_ino == r->ino)
+    psmi_identity id;
+    int rc = psmi_path_identity(r->paths.data, &id);
+    if (rc == PSMSGR_OK) {
+        if (psmi_identity_equal(&id, &r->id))
             return PSMSGR_OK;
-    } else if (errno != ENOENT) {
-        return PSMSGR_E_SYS;
+    } else if (rc != PSMSGR_E_NODATA) {
+        return rc;
     }
     detach(r);
     return PSMSGR_OK;
@@ -845,7 +742,7 @@ static int read_latest(const psmsgr_state_reader *r, void *buf, uint32_t size, b
             }
         }
         if (attempt >= 3)
-            (void)sched_yield(); /* single core: let a preempted writer finish */
+            psmi_yield(); /* single core: let a preempted writer finish */
     }
     return PSMSGR_E_BUSY;
 }
@@ -944,8 +841,7 @@ int psmsgr_state_wait(psmsgr_state_reader *r, uint32_t last_generation, int32_t 
     if (r == NULL)
         return PSMSGR_E_INVAL;
     bool infinite = timeout_ms < 0;
-    uint64_t deadline =
-        infinite ? UINT64_MAX : psmi_clock_ns(CLOCK_MONOTONIC) + (uint64_t)timeout_ms * NS_PER_MS;
+    uint64_t deadline = infinite ? UINT64_MAX : psmi_mono_ns() + (uint64_t)timeout_ms * NS_PER_MS;
     for (;;) {
         uint32_t generation, n;
         const uint32_t *notify;
@@ -953,28 +849,22 @@ int psmsgr_state_wait(psmsgr_state_reader *r, uint32_t last_generation, int32_t 
         if (rc <= PSMSGR_OK) /* changed, or an error; the PSMI_STEP_* are > 0 */
             return rc;
 
-        uint64_t now = psmi_clock_ns(CLOCK_MONOTONIC);
+        uint64_t now = psmi_mono_ns();
         if (now >= deadline)
             return PSMSGR_E_TIMEOUT;
         if (rc == PSMI_STEP_UNATTACHED) { /* poll the attach */
             uint64_t ns = deadline - now < UNATTACHED_POLL_NS ? deadline - now : UNATTACHED_POLL_NS;
-            struct timespec ts = { .tv_sec = 0, .tv_nsec = (long)ns };
-            if (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, NULL) == EINTR)
+            if (psmi_sleep_ns(ns) == PSMSGR_E_INTR)
                 return PSMSGR_E_INTR;
             continue;
         }
 
         uint64_t slice = deadline - now < WAIT_SLICE_NS ? deadline - now : WAIT_SLICE_NS;
-        if (futex_wait(notify, n, slice) != 0) {
-            if (errno == EINTR)
-                return PSMSGR_E_INTR;
-            if (errno == ETIMEDOUT) {
-                if ((rc = psmi_reader_identity_check(r)) != PSMSGR_OK)
-                    return rc;
-            } else if (errno != EAGAIN) {
-                return PSMSGR_E_SYS; /* e.g. ENOSYS under seccomp: never spin */
-            }
-        }
+        rc = psmi_wait(&r->id, notify, n, slice);
+        if (rc == PSMSGR_E_TIMEOUT)
+            rc = psmi_reader_identity_check(r);
+        if (rc != PSMSGR_OK)
+            return rc;
     }
 }
 
@@ -987,16 +877,7 @@ int psmsgr_state_writer_alive(psmsgr_state_reader *r)
         return rc;
     (void)reader_sync(r); /* reattach if possible; liveness does not depend on it */
 
-    int fd = open(r->paths.lock, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0)
-        return errno == ENOENT ? 0 : PSMSGR_E_SYS;
-    /* Reports a conflicting lock without taking one (§4). */
-    struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
-    rc = fcntl(fd, F_OFD_GETLK, &fl);
-    close_keep_errno(fd);
-    if (rc != 0)
-        return PSMSGR_E_SYS;
-    return fl.l_type != F_UNLCK;
+    return psmi_lock_probe(r->paths.lock);
 }
 
 /* ---- management ------------------------------------------------------------ */
@@ -1006,48 +887,46 @@ int psmsgr_state_unlink(const char *name, const char *dir)
 {
     if (!name_valid(name) || (dir != NULL && dir[0] == '\0'))
         return PSMSGR_E_INVAL;
-    paths p;
-    int rc = paths_init(&p, dir, name);
+    psmi_paths p;
+    int rc = psmi_paths_init(&p, dir, name);
     if (rc != PSMSGR_OK)
         return rc;
-    int lock_fd;
-    if ((rc = lock_channel(p.lock, 0600, &lock_fd)) != PSMSGR_OK) {
-        paths_free(&p);
+    psmi_file lock;
+    if ((rc = lock_channel(p.lock, 0600, &lock)) != PSMSGR_OK) {
+        psmi_paths_free(&p);
         return rc;
     }
-    remove_stale_tmp(&p);
+    psmi_tmp_sweep(&p);
 
-    rc = PSMSGR_E_NODATA;
-    int fd = open(p.data, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd >= 0) {
-        struct stat st;
-        psmi_header h, *old = NULL;
-        if (read_header(fd, &st, &h) == PSMSGR_OK && h.magic == PSMI_MAGIC) {
-            void *m = mmap(NULL, sizeof h, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            if (m != MAP_FAILED)
-                old = m;
-        }
-        (void)close(fd);
+    psmi_file f;
+    rc = psmi_file_open(p.data, PSMI_RW, &f);
+    if (rc == PSMSGR_OK) {
+        psmi_identity id;
+        uint64_t file_size;
+        psmi_header h;
+        void *old = NULL;
+        if (read_header(f, &id, &file_size, &h) == PSMSGR_OK && h.magic == PSMI_MAGIC &&
+            psmi_map(f, sizeof h, PSMI_RW, false, &old) != PSMSGR_OK)
+            old = NULL;
+        psmi_file_close(f);
         /* Unlink first, then retire: readers that wake up and reattach find
          * the path already gone. */
-        if (unlink(p.data) == 0)
-            rc = PSMSGR_OK;
-        else if (errno != ENOENT)
-            rc = PSMSGR_E_SYS;
+        rc = psmi_unlink(p.data);
         if (old != NULL) {
             if (rc == PSMSGR_OK)
-                retire(old);
-            (void)munmap(old, sizeof h);
+                retire(old, &id);
+            psmi_unmap(old, sizeof h);
         }
-    } else if (errno != ENOENT) {
-        rc = PSMSGR_E_SYS;
     }
 
     /* Remove the lock file while still holding it, so a writer that opened
      * it concurrently fails its identity check and starts over. */
-    if (rc != PSMSGR_E_SYS && unlink(p.lock) != 0 && errno != ENOENT)
-        rc = PSMSGR_E_SYS;
-    close_keep_errno(lock_fd);
-    paths_free(&p);
+    if (rc != PSMSGR_E_SYS) {
+        int lrc = psmi_lock_remove(lock, p.lock);
+        if (lrc == PSMSGR_E_SYS)
+            rc = lrc;
+    }
+    psmi_file_close(lock);
+    psmi_paths_free(&p);
     return rc;
 }

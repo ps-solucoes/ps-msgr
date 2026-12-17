@@ -8,6 +8,7 @@
 #include <sched.h>
 #include <stdbool.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 
 /* ---- names and options ------------------------------------------------------ */
@@ -1299,6 +1300,46 @@ static int write_proc(const char *path, const char *text)
     return n == (ssize_t)strlen(text) ? 0 : -1;
 }
 
+/* A recreate holds the lock and one other file at a time: it closes the old
+ * data file before it creates the new one. Runs with exactly two free file
+ * descriptors. */
+static int two_fds_child(void)
+{
+    psmsgr_state_writer *w = NULL;
+    if (open_writer(CHAN, 16, 3, 0, &w) != PSMSGR_OK)
+        return 2;
+    psmsgr_state_writer_close(w);
+
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+        return 2;
+    rl.rlim_cur = 256;
+    if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+        return 2;
+    int last = -1;
+    for (int fd; (fd = dup(STDERR_FILENO)) >= 0;)
+        last = fd;
+    if (errno != EMFILE || last < 1)
+        return 2;
+    (void)close(last);
+    (void)close(last - 1);
+
+    int rc = open_writer(CHAN, 32, 3, PSMSGR_STATE_RECREATE, &w);
+    return rc == PSMSGR_OK && psmsgr_state_writer_capacity(w) == 32 ? 0 : 1;
+}
+
+static void recreate_with_two_fds(void **state)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(two_fds_child());
+    int status = 0;
+    assert_int_equal(waitpid(pid, &status, 0), pid);
+    assert_true(WIFEXITED(status));
+    assert_int_equal(WEXITSTATUS(status), 0);
+}
+
 /* Needs a small tmpfs: mounted in a private user and mount namespace, where
  * the environment allows one. Exit code 77: skipped. */
 static int enospc_child(void)
@@ -1359,6 +1400,7 @@ int main(void)
         TEST(second_writer_other_process),
         TEST(crash_mid_publish),
         TEST(enospc_on_full_tmpfs),
+        TEST(recreate_with_two_fds),
 
         TEST(names_are_validated),
         TEST(options_defaults_and_limits),

@@ -17,7 +17,7 @@ abi/                          ABI snapshots (abidw) of each release
 include/psmsgr/psmsgr.h
 include/psmsgr/state.h
 include/psmsgr/waitset.h
-src/                          implementation (state.c, waitset.c, futex/lock helpers, …)
+src/                          implementation: protocol (state.c), OS layer (os.h; os_linux.c), waitset.c
 tools/psmsgr-dump.c
 tests/                        C unit + torture tests (CTest), interop_helper (layouts, C interop agent)
 bench/                        psmsgr-bench: on-target latency benchmark
