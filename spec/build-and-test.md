@@ -558,7 +558,11 @@ used.
 
 - **Where:**
   - The build container gets the Linux-hosted llvm-mingw for the
-    `x86_64-w64-mingw32` target, and cmocka built for it like the armhf one.
+    `x86_64-w64-mingw32` target, in `/opt/llvm-mingw` and off `PATH` (its
+    `clang` would shadow Debian's), and cmocka built for it like the armhf
+    one. `cmake/x86_64-w64-mingw32.cmake` is the toolchain file; the
+    `LLVM_MINGW` environment variable points it at another install of the
+    same release.
     The `mingw-x64` preset cross-builds there: the library, the tools and
     the tests (which it cannot run), the PE ABI check, and the zip. This is
     what ships.
