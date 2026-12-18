@@ -44,11 +44,18 @@ if(NOT cmocka_FOUND AND CMAKE_HOST_WIN32)
     FetchContent_Declare(cmocka
         URL https://cmocka.org/files/2.0/cmocka-2.0.2.tar.xz
         URL_HASH SHA256=39f92f366bdf3f1a02af4da75b4a5c52df6c9f7e736c7d65de13283f9f0ef416
-        DOWNLOAD_EXTRACT_TIMESTAMP ON)
+        DOWNLOAD_EXTRACT_TIMESTAMP ON
+        SYSTEM) # its headers, like an installed package's, are not ours to warn about
     set(BUILD_SHARED_LIBS OFF)
     set(WITH_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(UNIT_TESTING OFF CACHE BOOL "" FORCE)
+    # Its include(CPack) writes a config of its own, here and not over
+    # psmsgr's; and nothing of it is installed.
+    set(CPACK_OUTPUT_CONFIG_FILE "${CMAKE_CURRENT_BINARY_DIR}/cmocka/CPackConfig.cmake")
+    set(CPACK_SOURCE_OUTPUT_CONFIG_FILE
+        "${CMAKE_CURRENT_BINARY_DIR}/cmocka/CPackSourceConfig.cmake")
     FetchContent_MakeAvailable(cmocka)
+    set_property(DIRECTORY "${cmocka_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
     set(cmocka_FOUND ON)
 endif()
 if(NOT cmocka_FOUND)

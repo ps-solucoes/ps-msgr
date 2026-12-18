@@ -256,12 +256,15 @@ static inline int write_file(const char *path, const void *data, size_t n)
     size_t len = wcslen(target);
     size_t size = offsetof(FILE_RENAME_INFO, FileName) + (len + 1) * sizeof(wchar_t);
     FILE_RENAME_INFO *ri = calloc(1, size);
-    if (ok && ri != NULL) {
+    ok = ok && ri != NULL;
+    if (ok) {
         ri->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
         ri->FileNameLength = (DWORD)(len * sizeof(wchar_t));
         wmemcpy(ri->FileName, target, len + 1);
         ok = SetFileInformationByHandle(h, FileRenameInfoEx, ri, (DWORD)size) != 0;
     }
+    if (!ok)
+        (void)delete_handle(h);
     free(ri);
     CloseHandle(h);
     return ok ? 0 : -1;
@@ -277,7 +280,8 @@ static inline int create_file(const char *path)
     return 0;
 }
 
-/* -1 where the account cannot create symbolic links. */
+/* 0, or -1 with the error in GetLastError (ERROR_PRIVILEGE_NOT_HELD where
+ * the account cannot create symbolic links). */
 static inline int make_symlink(const char *target, const char *link)
 {
     wchar_t t[1024];
@@ -617,8 +621,11 @@ static inline HANDLE child_job(void)
         job = CreateJobObjectW(NULL, NULL);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = { 0 };
         li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (job != NULL)
-            (void)SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
+        if (job != NULL &&
+            !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li)) {
+            CloseHandle(job); /* without the limit it is no use: start no child */
+            job = NULL;
+        }
     }
     return job;
 }
@@ -717,17 +724,23 @@ static inline int child_result(const child *c)
 
 /* TerminateProcess: the system releases the child's locks, as after a
  * crash. It does so after the process has exited, at a time of its own
- * (LockFileEx), so this also waits, up to 5 s, until no writer holds CHAN. */
-static inline void child_kill(child *c)
+ * (LockFileEx), so this also waits, up to 5 s, until no writer holds CHAN.
+ * 0, or -1 if one still does. */
+static inline int child_kill(child *c)
 {
+    int rc = 0;
     if (c->process != NULL) {
         TerminateProcess(c->process, 1);
         WaitForSingleObject(c->process, INFINITE);
         CloseHandle(c->process);
         psmsgr_state_reader *r = NULL;
+        rc = -1;
         if (psmsgr_state_reader_open(CHAN, test_dir, &r) == PSMSGR_OK) {
-            for (int i = 0; i < 500 && psmsgr_state_writer_alive(r) == 1; ++i)
+            uint64_t deadline = psmsgr_now_ns() + UINT64_C(5000000000);
+            int alive;
+            while ((alive = psmsgr_state_writer_alive(r)) == 1 && psmsgr_now_ns() < deadline)
                 Sleep(10);
+            rc = alive == 0 ? 0 : -1;
             psmsgr_state_reader_close(r);
         }
     }
@@ -735,6 +748,7 @@ static inline void child_kill(child *c)
         CloseHandle(c->pipe);
     c->process = NULL;
     c->pipe = NULL;
+    return rc;
 }
 
 #else /* Linux */
@@ -784,8 +798,9 @@ static inline int child_result(const child *c)
     return n == (ssize_t)sizeof rc ? rc : INT32_MIN;
 }
 
-/* SIGKILL: the kernel releases the child's locks, as after a crash. */
-static inline void child_kill(child *c)
+/* SIGKILL: the kernel releases the child's locks, as after a crash.
+ * Returns 0. */
+static inline int child_kill(child *c)
 {
     if (c->pid > 0) {
         kill(c->pid, SIGKILL);
@@ -796,6 +811,7 @@ static inline void child_kill(child *c)
         close(c->fd);
     c->pid = -1;
     c->fd = -1;
+    return 0;
 }
 
 #endif

@@ -320,7 +320,7 @@ static void second_writer_other_process(void **state)
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_E_WRITER_EXISTS);
     assert_int_equal(psmsgr_state_writer_alive(r), 1);
 
-    child_kill(&c);
+    assert_int_equal(child_kill(&c), 0);
     assert_int_equal(psmsgr_state_writer_alive(r), 0);
     char buf[16];
     psmsgr_state_info info;
@@ -355,7 +355,7 @@ static void crash_mid_publish(void **state)
 {
     child c = child_start(child_crash_mid_publish);
     assert_rc(child_result(&c), PSMSGR_OK);
-    child_kill(&c);
+    assert_int_equal(child_kill(&c), 0);
 
     psmi_header h;
     assert_int_equal(raw_header(CHAN, &h), 0);
@@ -1141,10 +1141,18 @@ static void symlinks_are_rejected(void **state)
     snprintf(target, sizeof target, "%s/target", test_dir);
     assert_int_equal(write_file(target, "x", 1), 0);
 
+#ifdef _WIN32
     if (make_symlink(target, data_path(CHAN)) != 0) {
-        print_message("cannot create symbolic links here\n");
-        skip();
+        DWORD e = GetLastError();
+        if (e == ERROR_PRIVILEGE_NOT_HELD) {
+            print_message("this account cannot create symbolic links\n");
+            skip();
+        }
+        fail_msg("CreateSymbolicLinkW: error %lu", (unsigned long)e);
     }
+#else
+    assert_int_equal(make_symlink(target, data_path(CHAN)), 0);
+#endif
     psmsgr_state_writer *w = NULL;
     errno = 0;
     assert_rc(open_writer(CHAN, 8, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_E_SYS);
