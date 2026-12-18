@@ -162,6 +162,50 @@ psmsgr_add_test(test_torture test_torture.c STATIC LABEL torture)
 # notify and wait, which are named events there (state-channel.md §9.5).
 if(WIN32)
     psmsgr_add_test(test_wait_win32 test_wait_win32.c STATIC)
+
+    # The errno / last-error convention (c-api.md) from a caller that shares
+    # the library's CRT, and from the same file built with MSVC /MT, a static
+    # CRT, against psmsgr.lib: the MSVC build tools of the Windows host.
+    psmsgr_add_test(test_errno_win32 test_errno_win32.c)
+    if(_psmsgr_run_tests)
+        set(_pf86 "ProgramFiles(x86)")
+        set(_vs "")
+        find_program(PSMSGR_VSWHERE vswhere
+            PATHS "$ENV{${_pf86}}/Microsoft Visual Studio/Installer" NO_DEFAULT_PATH)
+        if(PSMSGR_VSWHERE)
+            execute_process(COMMAND "${PSMSGR_VSWHERE}" -latest -products *
+                    -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64
+                    -property installationPath
+                OUTPUT_VARIABLE _vs OUTPUT_STRIP_TRAILING_WHITESPACE)
+        endif()
+        if(NOT _vs)
+            message(FATAL_ERROR "The Windows tests need the MSVC build tools (Visual Studio's "
+                                "\"Desktop development with C++\") for test_errno_win32_mt.")
+        endif()
+        set(_mt ${CMAKE_CURRENT_BINARY_DIR}/errno_mt)
+        file(TO_NATIVE_PATH "${_vs}/VC/Auxiliary/Build/vcvars64.bat" _vcvars)
+        file(TO_NATIVE_PATH "${_mt}" _mt_n)
+        file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test_errno_win32.c" _src_n)
+        file(TO_NATIVE_PATH "${PROJECT_SOURCE_DIR}/include" _inc_n)
+        file(TO_NATIVE_PATH "${PROJECT_BINARY_DIR}/psmsgr.lib" _lib_n)
+        # A script, so that no path goes through two layers of cmd quoting.
+        file(WRITE ${_mt}/build.cmd
+            "@echo off\r\n"
+            "call \"${_vcvars}\" >nul || exit /b 1\r\n"
+            "cl /nologo /std:c11 /W4 /WX /MT /DPSMSGR_TEST_STATIC_CRT /I\"${_inc_n}\" "
+            "/Fo\"${_mt_n}\\test_errno_win32.obj\" /Fe\"${_mt_n}\\test_errno_win32_mt.exe\" "
+            "\"${_src_n}\" /link \"${_lib_n}\"\r\n")
+        file(GLOB _psmsgr_headers ${PROJECT_SOURCE_DIR}/include/psmsgr/*.h)
+        add_custom_command(OUTPUT ${_mt}/test_errno_win32_mt.exe
+            COMMAND cmd /c "${_mt_n}\\build.cmd"
+            DEPENDS test_errno_win32.c ${_psmsgr_headers} psmsgr ${_mt}/build.cmd
+            VERBATIM)
+        add_custom_target(test_errno_win32_mt ALL DEPENDS ${_mt}/test_errno_win32_mt.exe)
+        add_test(NAME test_errno_win32_mt COMMAND ${_mt}/test_errno_win32_mt.exe)
+        set_tests_properties(test_errno_win32_mt PROPERTIES LABELS unit TIMEOUT 300
+            ENVIRONMENT "${_psmsgr_test_env}"
+            ENVIRONMENT_MODIFICATION "${_psmsgr_test_path}")
+    endif()
     return()
 endif()
 
