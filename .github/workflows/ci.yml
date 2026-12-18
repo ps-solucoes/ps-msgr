@@ -51,6 +51,36 @@ jobs:
           path: build/${{ matrix.preset }}/*.deb
           if-no-files-found: error
 
+  # The Windows host presets (spec/build-and-test.md, Windows), with the
+  # Windows-hosted build of the llvm-mingw release the container uses.
+  windows:
+    name: windows (${{ matrix.preset }})
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [win-dev, win-release]
+    env:
+      LLVM_MINGW_VERSION: '20261215'
+      LLVM_MINGW_SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: llvm-mingw
+        shell: pwsh
+        run: |
+          $name = "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest -OutFile $zip `
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/$name.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($hash -ne $env:LLVM_MINGW_SHA256) { throw "llvm-mingw: SHA-256 $hash" }
+          tar -xf $zip -C $env:RUNNER_TEMP
+          "LLVM_MINGW=$(Join-Path $env:RUNNER_TEMP $name)" >> $env:GITHUB_ENV
+
+      - name: Configure, build, test
+        run: cmake --workflow --preset ${{ matrix.preset }}
+
   format:
     name: format
     runs-on: ubuntu-24.04

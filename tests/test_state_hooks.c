@@ -68,17 +68,55 @@ static void unlink_racing_open_never_gives_two_writers(void **state)
     psmsgr_state_writer_close(hook_c);
 }
 
-static int held_fd = -1;
+/* Whether the hook holds the old lock and removed its path: without both,
+ * the race did not happen. */
+static bool hook_held;
+
+#ifdef _WIN32
+static HANDLE held = INVALID_HANDLE_VALUE;
+
+/* Holds the old lock file, locked, while its path is removed. (A path
+ * deleted through a handle that stays open is delete-pending instead, which
+ * the writer waits out: §9.3.) */
+static void hold_and_remove_lock(void)
+{
+    psmi_test_lock_opened = NULL;
+    held = CreateFileW(wpath(lock_path(CHAN)), GENERIC_READ | GENERIC_WRITE, SHARE_ALL, NULL,
+                       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    OVERLAPPED ov = { 0 };
+    hook_held =
+        held != INVALID_HANDLE_VALUE &&
+        LockFileEx(held, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov) &&
+        remove_file(lock_path(CHAN)) == 0;
+    if (!hook_held)
+        fprintf(stderr, "hold_and_remove_lock: error %lu\n", (unsigned long)GetLastError());
+}
+
+static void release_held(void)
+{
+    if (held != INVALID_HANDLE_VALUE)
+        CloseHandle(held);
+}
+#else
+static int held = -1;
 
 /* An unlink in progress: holds the old lock inode and has removed its path. */
 static void hold_and_remove_lock(void)
 {
     psmi_test_lock_opened = NULL;
-    held_fd = open(lock_path(CHAN), O_RDWR | O_CLOEXEC);
+    held = open(lock_path(CHAN), O_RDWR | O_CLOEXEC);
     struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
-    if (held_fd < 0 || fcntl(held_fd, F_OFD_SETLK, &fl) != 0 || unlink(lock_path(CHAN)) != 0)
+    hook_held = held >= 0 && fcntl(held, F_OFD_SETLK, &fl) == 0 && unlink(lock_path(CHAN)) == 0;
+    if (!hook_held)
         fprintf(stderr, "hold_and_remove_lock: %s\n", strerror(errno));
 }
+
+static void release_held(void)
+{
+    if (held >= 0)
+        close(held);
+}
+#endif
 
 static void lock_held_on_old_inode_is_not_a_writer(void **state)
 {
@@ -89,19 +127,20 @@ static void lock_held_on_old_inode_is_not_a_writer(void **state)
     psmi_test_lock_opened = hold_and_remove_lock;
     int rc = open_writer(CHAN, 8, 2, 0, &w); /* retried on a fresh lock file */
     psmi_test_lock_opened = NULL;
+    assert_true(hook_held);
     assert_rc(rc, PSMSGR_OK);
-    assert_true(held_fd >= 0);
 
     psmsgr_state_reader *r = open_reader(CHAN);
     assert_int_equal(psmsgr_state_writer_alive(r), 1);
     psmsgr_state_writer_close(w);
     assert_int_equal(psmsgr_state_writer_alive(r), 0);
     psmsgr_state_reader_close(r);
-    close(held_fd);
+    release_held();
 }
 
 /* ---- waitset ------------------------------------------------------------------ */
 
+/* On Windows there is no waitset (state-channel.md §9): NOTSUP either way. */
 static void waitset_needs_futex_waitv(void **state)
 {
     psmsgr_waitset *ws = (psmsgr_waitset *)1;
