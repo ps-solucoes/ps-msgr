@@ -183,22 +183,21 @@ if(WIN32)
                                 "\"Desktop development with C++\") for test_errno_win32_mt.")
         endif()
         set(_mt ${CMAKE_CURRENT_BINARY_DIR}/errno_mt)
+        file(MAKE_DIRECTORY ${_mt})
         file(TO_NATIVE_PATH "${_vs}/VC/Auxiliary/Build/vcvars64.bat" _vcvars)
         file(TO_NATIVE_PATH "${_mt}" _mt_n)
         file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test_errno_win32.c" _src_n)
         file(TO_NATIVE_PATH "${PROJECT_SOURCE_DIR}/include" _inc_n)
         file(TO_NATIVE_PATH "${PROJECT_BINARY_DIR}/psmsgr.lib" _lib_n)
-        # A script, so that no path goes through two layers of cmd quoting.
-        file(WRITE ${_mt}/build.cmd
-            "@echo off\r\n"
-            "call \"${_vcvars}\" >nul || exit /b 1\r\n"
-            "cl /nologo /std:c11 /W4 /WX /MT /DPSMSGR_TEST_STATIC_CRT /I\"${_inc_n}\" "
-            "/Fo\"${_mt_n}\\test_errno_win32.obj\" /Fe\"${_mt_n}\\test_errno_win32_mt.exe\" "
-            "\"${_src_n}\" /link \"${_lib_n}\"\r\n")
+        file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/build_errno_mt.cmd" _cmd_n)
         file(GLOB _psmsgr_headers ${PROJECT_SOURCE_DIR}/include/psmsgr/*.h)
         add_custom_command(OUTPUT ${_mt}/test_errno_win32_mt.exe
-            COMMAND cmd /c "${_mt_n}\\build.cmd"
-            DEPENDS test_errno_win32.c ${_psmsgr_headers} psmsgr ${_mt}/build.cmd
+            COMMAND ${CMAKE_COMMAND} -E env
+                "PSMSGR_VCVARS=${_vcvars}" "PSMSGR_OUT=${_mt_n}" "PSMSGR_SRC=${_src_n}"
+                "PSMSGR_INCLUDE=${_inc_n}" "PSMSGR_IMPLIB=${_lib_n}"
+                cmd /c "${_cmd_n}"
+            DEPENDS test_errno_win32.c build_errno_mt.cmd ${_psmsgr_headers} psmsgr
+                    ${PROJECT_BINARY_DIR}/psmsgr.lib
             VERBATIM)
         add_custom_target(test_errno_win32_mt ALL DEPENDS ${_mt}/test_errno_win32_mt.exe)
         add_test(NAME test_errno_win32_mt COMMAND ${_mt}/test_errno_win32_mt.exe)

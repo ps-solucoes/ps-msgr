@@ -701,8 +701,11 @@ not build the library; it builds one test caller, the static-CRT one of the
       `psmsgr.lib` (`test_errno_win32_mt`), has a static CRT: its own
       `errno` stays 0 and `GetLastError()` holds the error. The failures go
       through the library's cleanup: a writer open in a missing directory
-      and over a directory, an unlink in a missing directory, and a peek
-      of a directory (`ENOENT`, `ELOOP`).
+      and over a directory, an unlink in a missing directory and while
+      another handle denies delete sharing, and a peek of a directory
+      (`ENOENT`, `EACCES`, `ELOOP`). The MSVC build's script
+      (`tests/build_errno_mt.cmd`) takes its paths from the environment,
+      so a non-ASCII path does not depend on the console's code page.
   - Leftover cleanup (5.1 step 3) also leaves
     `psmsgr.<name>.state.tmp.a.lock` alone, on Linux too.
 - **C#:** the C# check on Windows builds and tests the `net10.0` build

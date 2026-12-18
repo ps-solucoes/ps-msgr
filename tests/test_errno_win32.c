@@ -8,7 +8,8 @@
  *     PSMSGR_TEST_STATIC_CRT) has a static CRT and its own errno, which the
  *     library leaves alone: GetLastError() holds the error.
  * Each failure goes through the library's cleanup after the failing call
- * (closing the lock file, freeing the handle), which must not change it.
+ * (closing the lock file, unmapping, freeing the handle), which must not
+ * change it.
  * Plain C with no test framework: MSVC builds it too.
  */
 #define _CRT_SECURE_NO_WARNINGS
@@ -108,11 +109,26 @@ int main(void)
     arm();
     check("unlink in a missing dir", psmsgr_state_unlink(CHAN, missing), ENOENT);
 
+    /* A sharing violation, mapped from a range of _dosmaperr's: the unlink
+     * fails after mapping the old header, and unmaps it. */
+    o.dir = dir;
+    if (psmsgr_state_writer_open(CHAN, &o, &w) != PSMSGR_OK)
+        return fprintf(stderr, "writer_open failed\n"), 1;
+    psmsgr_state_writer_close(w);
+    HANDLE h = CreateFileW(data, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return fprintf(stderr, "CreateFileW: %lu\n", (unsigned long)GetLastError()), 1;
+    arm();
+    check("unlink while deletion is not shared", psmsgr_state_unlink(CHAN, dir), EACCES);
+    CloseHandle(h);
+    if (psmsgr_state_unlink(CHAN, dir) != PSMSGR_OK)
+        return fprintf(stderr, "unlink failed\n"), 1;
+
     /* ELOOP is the library's own mapping, not _dosmaperr's. The writer fails
      * after taking the lock, and closes the lock file. */
     if (!CreateDirectoryW(data, NULL))
         return fprintf(stderr, "CreateDirectoryW: %lu\n", (unsigned long)GetLastError()), 1;
-    o.dir = dir;
     arm();
     check("writer_open over a directory", psmsgr_state_writer_open(CHAN, &o, &w), ELOOP);
     psmsgr_state_reader *r = NULL;
