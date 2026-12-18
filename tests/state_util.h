@@ -712,6 +712,29 @@ static inline child child_start_(child_fn fn, const char *name)
     return c;
 }
 
+/* In a child: the pipe its result goes to. */
+static HANDLE child_out;
+
+/* In a child: sends `n` bytes to the parent before the result. */
+static inline bool child_send(const void *p, size_t n)
+{
+    DWORD put;
+    return WriteFile(child_out, p, (DWORD)n, &put, NULL) && put == n;
+}
+
+/* Receives what the child sent with child_send, before child_result. */
+static inline bool child_recv(const child *c, void *p, size_t n)
+{
+    for (size_t got = 0; got < n;) {
+        DWORD k = 0;
+        if (c->pipe == NULL || !ReadFile(c->pipe, (char *)p + got, (DWORD)(n - got), &k, NULL) ||
+            k == 0)
+            return false;
+        got += k;
+    }
+    return true;
+}
+
 /* In child mode, runs the named function and never returns; otherwise
  * returns at once. */
 static inline void child_dispatch(int argc, char **argv, const child_entry *entries, size_t n)
@@ -723,12 +746,11 @@ static inline void child_dispatch(int argc, char **argv, const child_entry *entr
     if (len == 0 || len >= sizeof test_dir ||
         WideCharToMultiByte(CP_UTF8, 0, dir, -1, test_dir, sizeof test_dir, NULL, NULL) <= 0)
         ExitProcess(3);
-    HANDLE wr = (HANDLE)(uintptr_t)strtoull(argv[3], NULL, 10);
+    child_out = (HANDLE)(uintptr_t)strtoull(argv[3], NULL, 10);
     for (size_t i = 0; i < n; ++i) {
         if (strcmp(argv[2], entries[i].name) == 0) {
             int rc = entries[i].fn();
-            DWORD put;
-            if (!WriteFile(wr, &rc, sizeof rc, &put, NULL) || put != sizeof rc)
+            if (!child_send(&rc, sizeof rc))
                 ExitProcess(3);
             for (;;)
                 Sleep(INFINITE);

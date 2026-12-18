@@ -154,15 +154,16 @@ if(CMAKE_CXX_COMPILER)
     endif()
 endif()
 
+# Seqlock torture: select with ctest -L torture, skip with -LE torture.
+psmsgr_add_test(test_torture test_torture.c STATIC LABEL torture)
+
 # Not on Windows yet (spec/build-and-test.md, Windows): the waitset, which
-# Windows does not have, the torture test and the binding helpers.
+# Windows does not have, and the binding helpers.
 if(WIN32)
     return()
 endif()
 
 psmsgr_add_test(test_waitset test_waitset.c)
-# Seqlock torture: select with ctest -L torture, skip with -LE torture.
-psmsgr_add_test(test_torture test_torture.c STATIC LABEL torture)
 
 # The C side of the binding tests: struct layouts and an interop writer.
 add_executable(interop_helper interop_helper.c)
