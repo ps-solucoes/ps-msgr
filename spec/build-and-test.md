@@ -563,8 +563,9 @@ its release gate.
 ## Windows
 
 Windows (state-channel.md §9) is built with **llvm-mingw**: clang, lld and
-the UCRT, one pinned release (checked against its SHA-256). MSVC is not
-used.
+the UCRT, one pinned release (checked against its SHA-256). MSVC does
+not build the library; it builds one test caller, the static-CRT one of the
+`errno` test below.
 
 - **Where:**
   - The build container gets the Linux-hosted llvm-mingw for the
@@ -578,8 +579,10 @@ used.
     what ships.
   - The `win-dev` and `win-release` presets run on a Windows host with the
     same llvm-mingw release (its Windows-hosted build), CMake, Ninja, Git
-    for Windows (whose `bash` runs the check scripts) and the .NET SDK
-    (LTS). They build cmocka from the same pinned release through CMake.
+    for Windows (whose `bash` runs the check scripts), the .NET SDK
+    (LTS) and the MSVC build tools (Visual Studio's "Desktop development
+    with C++", found with `vswhere`; configuring the tests fails without
+    them). They build cmocka from the same pinned release through CMake.
     `docker/run.sh` cannot run them: on a Linux machine only `mingw-x64`
     runs.
 - **Presets:**
@@ -691,8 +694,18 @@ used.
     - `PSMSGR_DIR` with non-ASCII characters, against the same directory
       given as UTF-8, for a writer, a reader and `psmsgr-dump.exe`.
     - `psmsgr_waitset_open` returns `NOTSUP`.
-    - The `errno` / last-error convention of c-api.md, from a caller built
-      with the shared UCRT and one with a static CRT (last-error only).
+    - The `errno` / last-error convention of c-api.md:
+      `tests/test_errno_win32.c`, plain C, linked with `psmsgr-1.dll` and
+      built twice. llvm-mingw's build shares the library's UCRT: `errno` and
+      `GetLastError()` both hold the error. MSVC's, with `/MT` against
+      `psmsgr.lib` (`test_errno_win32_mt`), has a static CRT: its own
+      `errno` stays 0 and `GetLastError()` holds the error. The failures go
+      through the library's cleanup: a writer open in a missing directory
+      and over a directory, an unlink in a missing directory and while
+      another handle denies delete sharing, and a peek of a directory
+      (`ENOENT`, `EACCES`, `ELOOP`). The MSVC build's script
+      (`tests/build_errno_mt.cmd`) takes its paths from the environment,
+      so a non-ASCII path does not depend on the console's code page.
   - Leftover cleanup (5.1 step 3) also leaves
     `psmsgr.<name>.state.tmp.a.lock` alone, on Linux too.
 - **C#:** the C# check on Windows builds and tests the `net10.0` build
@@ -705,7 +718,7 @@ used.
   `PSMSGR_LIBRARY` unset, under the JIT and with Native AOT. Native AOT on
   Windows also needs the MSVC linker and the Windows SDK (the Visual Studio
   "Desktop development with C++" workload), which the runner image has and a
-  Windows build host needs; the C library itself does not use them.
+  Windows build host needs; the C library is not built with them.
 - **Not on Windows yet:** the Python and Go bindings, `interop/`,
   `examples/` and `psmsgr-bench`.
 - **Release zip:** `psmsgr-<version>-win-x64.zip` holds
