@@ -1531,7 +1531,12 @@ static void replace_and_unlink_while_mapped_elsewhere(void **state)
     child old = child_start(child_map_reader);
     assert_int_equal(child_result(&old), 0);
 
-    assert_rc(open_writer(CHAN, 16, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_OK);
+    /* And a reader in the middle of attaching holds the file open (§9.4). */
+    HANDLE attaching = open_raw(data_path(CHAN), GENERIC_READ);
+    assert_true(attaching != INVALID_HANDLE_VALUE);
+    int rc = open_writer(CHAN, 16, 2, PSMSGR_STATE_RECREATE, &w);
+    CloseHandle(attaching);
+    assert_rc(rc, PSMSGR_OK);
     assert_rc(publish_str(w, "new", NULL), PSMSGR_OK);
     psmsgr_state_writer_close(w);
     child cur = child_start(child_map_reader);
@@ -1553,8 +1558,25 @@ static void replace_and_unlink_while_mapped_elsewhere(void **state)
     assert_int_equal(child_kill(&old), 0);
 }
 
+static void close_after_100ms(void *h)
+{
+    Sleep(100);
+    CloseHandle(h);
+}
+
+/* Sets a POSIX deletion on `path` through a handle it returns: the name stays,
+ * delete-pending, until that handle closes. */
+static HANDLE delete_pending(const char *path)
+{
+    HANDLE h = open_raw(path, DELETE);
+    assert_true(h != INVALID_HANDLE_VALUE);
+    assert_true(delete_handle(h));
+    return h;
+}
+
 /* §9.1: a delete-pending name is missing to a reader, and a writer that
- * needs it gives up after 1 s when the deleting handle stays open. */
+ * needs it retries: it gets the name when the deleting handle closes within
+ * 1 s, and gives up after 1 s when it stays open. */
 static void delete_pending_names(void **state)
 {
     psmsgr_state_writer *w = NULL;
@@ -1564,10 +1586,7 @@ static void delete_pending_names(void **state)
 
     const char *paths[] = { data_path(CHAN), lock_path(CHAN) };
     for (int i = 0; i < 2; ++i) {
-        HANDLE h = open_raw(paths[i], DELETE);
-        assert_true(h != INVALID_HANDLE_VALUE);
-        assert_true(delete_handle(h));
-
+        HANDLE h = delete_pending(paths[i]);
         psmsgr_state_reader *r = open_reader(CHAN);
         psmsgr_state_info info;
         if (i == 0)
@@ -1580,11 +1599,22 @@ static void delete_pending_names(void **state)
         assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_E_SYS);
         assert_int_equal(errno, EACCES);
         uint64_t ms = elapsed_ms(start);
-        assert_true(ms >= 1000 && ms < 5000);
+        assert_true(ms >= 1000 && ms < 1500);
 
         CloseHandle(h); /* the name goes */
         assert_false(path_exists(paths[i]));
         assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+        assert_rc(publish_str(w, "a", NULL), PSMSGR_OK);
+        psmsgr_state_writer_close(w);
+
+        test_thread t;
+        assert_int_equal(thread_start(&t, close_after_100ms, delete_pending(paths[i])), 0);
+        start = psmsgr_now_ns();
+        int rc = open_writer(CHAN, 8, 2, 0, &w);
+        ms = elapsed_ms(start);
+        thread_join(&t);
+        assert_rc(rc, PSMSGR_OK);
+        assert_true(ms < 1000);
         assert_rc(publish_str(w, "a", NULL), PSMSGR_OK);
         psmsgr_state_writer_close(w);
     }
@@ -1606,9 +1636,10 @@ static void writer_alive_on_empty_lock_file(void **state)
     assert_true(TerminateProcess(c.process, 1));
     assert_int_equal(WaitForSingleObject(c.process, INFINITE), WAIT_OBJECT_0);
     uint64_t start = psmsgr_now_ns();
-    while (psmsgr_state_writer_alive(r) == 1 && elapsed_ms(start) < 1000)
+    int alive;
+    while ((alive = psmsgr_state_writer_alive(r)) == 1 && elapsed_ms(start) < 1000)
         Sleep(1);
-    assert_int_equal(psmsgr_state_writer_alive(r), 0);
+    assert_int_equal(alive, 0);
     assert_int_equal(child_kill(&c), 0);
     psmsgr_state_reader_close(r);
 }
@@ -1702,13 +1733,14 @@ static void data_file_uncompressed_in_compressed_dir(void **state)
     }
     assert_true(ok);
     assert_int_equal(create_file(probe), 0);
-    assert_true(GetFileAttributesW(wpath(probe)) & FILE_ATTRIBUTE_COMPRESSED);
+    DWORD a = GetFileAttributesW(wpath(probe));
+    assert_true(a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_COMPRESSED));
 
     psmsgr_state_options o = make_opts(4096, 2, 0);
     o.dir = dir;
     psmsgr_state_writer *w = NULL;
     assert_rc(psmsgr_state_writer_open(CHAN, &o, &w), PSMSGR_OK);
-    DWORD a = GetFileAttributesW(wpath(data));
+    a = GetFileAttributesW(wpath(data));
     assert_true(a != INVALID_FILE_ATTRIBUTES);
     assert_false(a & FILE_ATTRIBUTE_COMPRESSED);
     psmsgr_state_writer_close(w);
