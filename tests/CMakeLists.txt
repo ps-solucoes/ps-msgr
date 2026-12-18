@@ -126,6 +126,16 @@ psmsgr_add_test(test_headers test_headers.c)
 psmsgr_add_test(test_state test_state.c)
 psmsgr_add_test(test_state_hooks test_state_hooks.c STATIC)
 
+if(TARGET psmsgr-dump)
+    # Under qemu-user the test itself runs emulated, and an armhf child only
+    # runs through the emulator too: exec passes straight to the host kernel.
+    psmsgr_add_test(test_dump test_dump.c
+        ARGS ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:psmsgr-dump>)
+    if(WIN32)
+        target_link_libraries(test_dump PRIVATE shell32) # CommandLineToArgvW
+    endif()
+endif()
+
 include(CheckLanguage)
 check_language(CXX)
 if(CMAKE_CXX_COMPILER)
@@ -145,8 +155,7 @@ if(CMAKE_CXX_COMPILER)
 endif()
 
 # Not on Windows yet (spec/build-and-test.md, Windows): the waitset, which
-# Windows does not have, the torture test, psmsgr-dump and the binding
-# helpers.
+# Windows does not have, the torture test and the binding helpers.
 if(WIN32)
     return()
 endif()
@@ -154,12 +163,6 @@ endif()
 psmsgr_add_test(test_waitset test_waitset.c)
 # Seqlock torture: select with ctest -L torture, skip with -LE torture.
 psmsgr_add_test(test_torture test_torture.c STATIC LABEL torture)
-if(TARGET psmsgr-dump)
-    # Under qemu-user the test itself runs emulated, and an armhf child only
-    # runs through the emulator too: exec passes straight to the host kernel.
-    psmsgr_add_test(test_dump test_dump.c
-        ARGS ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:psmsgr-dump>)
-endif()
 
 # The C side of the binding tests: struct layouts and an interop writer.
 add_executable(interop_helper interop_helper.c)
