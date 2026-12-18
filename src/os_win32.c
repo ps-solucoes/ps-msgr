@@ -217,8 +217,8 @@ static int verbatim_dir(wchar_t *dir, wchar_t **out)
     free(dir);
 
     wchar_t *full = buf + 6;
-    if (wcsncmp(full, L"\\\\.\\", 4) == 0) {
-        full[2] = L'?'; /* a device path: the same one, verbatim */
+    if (wcsncmp(full, L"\\\\.\\", 4) == 0 || wcsncmp(full, L"\\\\?\\", 4) == 0) {
+        full[2] = L'?'; /* a device path, or //?/: the same one, verbatim */
         wmemmove(buf, full, (size_t)got + 1);
     } else if (wcsncmp(full, L"\\\\", 2) == 0) {
         wmemcpy(buf, L"\\\\?\\UNC\\", 8); /* \\server\share: over its two backslashes */
