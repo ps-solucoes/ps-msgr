@@ -599,6 +599,14 @@ from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spi
   invalid UTF-8 is `PSMSGR_E_INVAL`. `PSMSGR_DIR` is read with
   `GetEnvironmentVariableW`, never through the ANSI code page, so the same
   directory given either way names the same files.
+- When a handle is opened, `dir` is made absolute once
+  (`GetFullPathNameW`, against the working directory of that moment) and
+  turned into a verbatim `\\?\` path (`\\?\UNC\` for a share; a `\\?\` or
+  `\\.\` path is kept as given). Every file of the handle is opened by that
+  path: a later change of the working directory moves nothing, and an open
+  names exactly the file given, as the leftover sweep (5.1 step 3) found
+  it, without Win32 stripping trailing dots and spaces. A separator is
+  added after `dir` only when it does not end in one.
 - `dir` MUST be on a local NTFS volume, and SHOULD NOT be compressed. The
   library does not check either.
 - **`dir` MUST hold no channel files from a previous boot** when the first

@@ -183,6 +183,52 @@ static int env_dir(wchar_t **out)
     }
 }
 
+/* dir as the path every channel file is opened by (§9.1): absolute, resolved
+ * once against the working directory of the moment, so that a later change
+ * of it moves no handle; and verbatim (\\?\), so that an open names exactly
+ * the file given, as enumerated by the sweep (Win32 normalization would strip
+ * trailing dots and spaces). Frees dir. OK | SYS. */
+static int verbatim_dir(wchar_t *dir, wchar_t **out)
+{
+    /* Room for the full path at buf + 6, to become \\?\UNC\server\... */
+    wchar_t *buf = NULL;
+    DWORD n = GetFullPathNameW(dir, 0, NULL, NULL);
+    for (;;) {
+        if (n == 0) {
+            DWORD e = GetLastError();
+            free(buf);
+            free(dir);
+            return fail(e);
+        }
+        wchar_t *grown = realloc(buf, ((size_t)n + 6) * sizeof *buf);
+        if (grown == NULL) {
+            free(buf);
+            free(dir);
+            return psmi_error_nomem();
+        }
+        buf = grown;
+        DWORD got = GetFullPathNameW(dir, n, buf + 6, NULL);
+        if (got < n) {
+            n = got;
+            break;
+        }
+        n = got; /* the working directory changed in between and grew */
+    }
+    free(dir);
+
+    wchar_t *full = buf + 6;
+    if (wcsncmp(full, L"\\\\?\\", 4) == 0 || wcsncmp(full, L"\\\\.\\", 4) == 0) {
+        wmemmove(buf, full, (size_t)n + 1); /* verbatim or a device path already */
+    } else if (wcsncmp(full, L"\\\\", 2) == 0) {
+        wmemcpy(buf, L"\\\\?\\UNC\\", 8); /* \\server\share: over its two backslashes */
+    } else {
+        wmemcpy(buf + 2, L"\\\\?\\", 4); /* C:\... */
+        wmemmove(buf, buf + 2, (size_t)n + 5);
+    }
+    *out = buf;
+    return PSMSGR_OK;
+}
+
 int psmi_paths_init(psmi_paths *p, const char *explicit_dir, const char *name)
 {
     wchar_t *dir;
@@ -191,11 +237,15 @@ int psmi_paths_init(psmi_paths *p, const char *explicit_dir, const char *name)
         return rc;
     if (dir == NULL) /* no default directory on Windows (§9.1) */
         return PSMSGR_E_INVAL;
+    if ((rc = verbatim_dir(dir, &dir)) != PSMSGR_OK)
+        return rc;
 
+    /* A verbatim path keeps a doubled separator: add one only if missing. */
     size_t dlen = wcslen(dir), nlen = strlen(name); /* the name is ASCII */
+    size_t sep = dir[dlen - 1] != L'\\';
     size_t base_len = sizeof "psmsgr." - 1 + nlen;
-    size_t data_len = dlen + 1 + base_len + sizeof ".state" - 1;
-    size_t lock_len = dlen + 1 + base_len + sizeof ".lock" - 1;
+    size_t data_len = dlen + sep + base_len + sizeof ".state" - 1;
+    size_t lock_len = dlen + sep + base_len + sizeof ".lock" - 1;
     wchar_t *buf = malloc((dlen + 1 + data_len + 1 + lock_len + 1) * sizeof *buf);
     if (buf == NULL) {
         free(dir);
@@ -209,7 +259,8 @@ int psmi_paths_init(psmi_paths *p, const char *explicit_dir, const char *name)
     p->data = d;
     memcpy(d, p->dir, dlen * sizeof *buf);
     d += dlen;
-    *d++ = L'\\';
+    if (sep)
+        *d++ = L'\\';
     p->data_base = d;
     for (const char *s = "psmsgr."; *s != '\0'; ++s)
         *d++ = (wchar_t)*s;
@@ -218,8 +269,8 @@ int psmi_paths_init(psmi_paths *p, const char *explicit_dir, const char *name)
     wmemcpy(d, L".state", sizeof ".state");
 
     p->lock = p->data + data_len + 1;
-    wmemcpy(p->lock, p->data, dlen + 1 + base_len);
-    wmemcpy(p->lock + dlen + 1 + base_len, L".lock", sizeof ".lock");
+    wmemcpy(p->lock, p->data, dlen + sep + base_len);
+    wmemcpy(p->lock + dlen + sep + base_len, L".lock", sizeof ".lock");
     return PSMSGR_OK;
 }
 

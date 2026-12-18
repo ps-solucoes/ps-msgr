@@ -153,6 +153,7 @@ if(WIN32)
     add_custom_command(TARGET psmsgr POST_BUILD
         COMMAND ${CMAKE_DLLTOOL} -m i386:x86-64 -d ${PSMSGR_DEF}
                 -D psmsgr-${PROJECT_VERSION_MAJOR}.dll -l ${CMAKE_CURRENT_BINARY_DIR}/psmsgr.lib
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/psmsgr.lib"
         VERBATIM)
 
     # QueryUnbiasedInterruptTimePrecise is in api-ms-win-core-realtime-l1-1-1,
@@ -168,6 +169,9 @@ if(WIN32)
     add_dependencies(psmsgr psmsgr_realtime_lib)
     add_dependencies(psmsgr_static psmsgr_realtime_lib)
     target_link_libraries(psmsgr PRIVATE "${_psmsgr_realtime}" bcrypt ntdll)
+    # The merge runs when the archive is rebuilt; this makes a new import
+    # archive rebuild it.
+    set_source_files_properties(src/os_win32.c PROPERTIES OBJECT_DEPENDS "${_psmsgr_realtime}")
     add_custom_command(TARGET psmsgr_static POST_BUILD
         COMMAND ${CMAKE_AR} qL $<TARGET_FILE:psmsgr_static> ${_psmsgr_realtime}
         VERBATIM)
@@ -230,6 +234,11 @@ install(FILES
 file(RELATIVE_PATH PSMSGR_PC_PREFIX_REL "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig"
      "${CMAKE_INSTALL_PREFIX}")
 string(REGEX REPLACE "/$" "" PSMSGR_PC_PREFIX_REL "${PSMSGR_PC_PREFIX_REL}")
+# What the static library needs on top (pkg-config --static).
+set(PSMSGR_PC_LIBS_PRIVATE "")
+if(WIN32)
+    set(PSMSGR_PC_LIBS_PRIVATE " -lbcrypt -lntdll")
+endif()
 configure_file(cmake/psmsgr.pc.in "${CMAKE_CURRENT_BINARY_DIR}/psmsgr.pc" @ONLY)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/psmsgr.pc"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT dev)
