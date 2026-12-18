@@ -26,6 +26,10 @@ typedef struct {
  * psmsgr.<16 hex>.<32 hex>.<8 hex> */
 #define PSMI_EVENT_NAME_LEN 65
 
+/* §9.5: an event's name for file `id` and notify value n, without the
+ * "Global\" prefix and not terminated: PSMI_EVENT_NAME_LEN characters. */
+void psmi_event_name(wchar_t *out, const psmi_identity *id, uint32_t n);
+
 /* §9.5: the writer's handle to \BaseNamedObjects, and its events' names
  * with the notify value left to fill in. */
 typedef struct {

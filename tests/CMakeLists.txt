@@ -158,8 +158,10 @@ endif()
 psmsgr_add_test(test_torture test_torture.c STATIC LABEL torture)
 
 # Not on Windows yet (spec/build-and-test.md, Windows): the waitset, which
-# Windows does not have, and the binding helpers.
+# Windows does not have, and the binding helpers. Windows has its own test of
+# notify and wait, which are named events there (state-channel.md §9.5).
 if(WIN32)
+    psmsgr_add_test(test_wait_win32 test_wait_win32.c STATIC)
     return()
 endif()
 

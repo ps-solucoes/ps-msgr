@@ -340,7 +340,9 @@ Every test uses its own temporary directory as the channel `dir`, never
   `psmsgr_now_ns()`.
 - `wait`: wakes on publish, times out, returns 0-timeout immediately, wakes
   on retire and on unlink, returns `NOTSUP` on `NO_NOTIFY` channels, and
-  returns `INTR` when a signal arrives without `SA_RESTART`.
+  returns `INTR` when a signal arrives without `SA_RESTART`. Two publishes
+  during one wait wake it; a recreate into
+  `NO_NOTIFY` during a wait wakes it, and it returns `NOTSUP`.
 - Waitset (`tests/test_waitset.c`): argument checks, `TOOBIG` and `STATE`
   on `add`; one-shot reports with token and generation, in registration
   order and `cap` at a time; wakes on publish, on an `add` while blocked,
@@ -658,6 +660,8 @@ used.
       (`NODATA`), never `EACCES`. A writer open against a delete-pending
       file whose deleting handle stays open fails after 1 s with `EACCES`.
     - `writer_alive` on an empty lock file and after `TerminateProcess`.
+    - The notify and wait cases below are in `tests/test_wait_win32.c`,
+      which links the static library for its hooks.
     - Lost wake-ups: one writer and 8 waiter processes, each attached
       read-only through the library, which report readiness, counts and
       their exit codes to the parent; the parent fails the test on any
@@ -679,8 +683,6 @@ used.
       party holds the old file's event set: the orphan identity check
       still runs once per second, and the wait sees the new file's
       publishes.
-    - Two publishes during one wait, and a recreate into `NO_NOTIFY` during
-      a wait, return as on Linux.
     - The event name of a fixed identity and `notify` value, against a
       string in the test: the writer and the reader build the same one.
     - A reparse point (a symbolic link where the account can create one,

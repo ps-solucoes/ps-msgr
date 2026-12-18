@@ -691,8 +691,11 @@ static wchar_t *hex(wchar_t *out, uint64_t v, int digits)
     return out + digits;
 }
 
+void (*psmi_test_wait_point)(int point, uint32_t n);
+void (*psmi_test_notified)(uint32_t m);
+
 /* psmsgr.<volume>.<file id>.<n>, without "Global\", not terminated. */
-static void event_name(wchar_t *out, const psmi_identity *id, uint32_t n)
+void psmi_event_name(wchar_t *out, const psmi_identity *id, uint32_t n)
 {
     wmemcpy(out, L"psmsgr.", 7);
     wchar_t *d = hex(out + 7, id->volume, 16);
@@ -737,7 +740,7 @@ int psmi_waker_init(psmi_waker *wk, const psmi_identity *id)
     NTSTATUS st = NtOpenDirectoryObject(&wk->dir, DIRECTORY_TRAVERSE_, &oa);
     if (!NT_SUCCESS(st))
         return fail(RtlNtStatusToDosError(st));
-    event_name(wk->name, id, 0);
+    psmi_event_name(wk->name, id, 0);
     return PSMSGR_OK;
 }
 
@@ -755,6 +758,8 @@ void psmi_waker_fini(psmi_waker *wk)
 void psmi_notify(psmi_waker *wk, uint32_t *notify)
 {
     uint32_t m = __atomic_fetch_add(notify, 1, __ATOMIC_SEQ_CST); /* waiters sleep on m */
+    if (psmi_test_notified != NULL)
+        psmi_test_notified(m);
     hex(wk->name + EVENT_N_AT, m, 8);
     UNICODE_STRING name = { .Length = sizeof wk->name,
                             .MaximumLength = sizeof wk->name,
@@ -775,7 +780,7 @@ void psmi_notify_file(const psmi_identity *id, uint32_t *notify)
     uint32_t m = __atomic_fetch_add(notify, 1, __ATOMIC_SEQ_CST);
     wchar_t name[7 + PSMI_EVENT_NAME_LEN + 1];
     wmemcpy(name, L"Global\\", 7);
-    event_name(name + 7, id, m);
+    psmi_event_name(name + 7, id, m);
     name[7 + PSMI_EVENT_NAME_LEN] = L'\0';
     HANDLE h = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
     if (h != NULL) {
@@ -800,25 +805,34 @@ int psmi_wait(const psmi_identity *id, const uint32_t *notify, uint32_t expected
     uint64_t start = psmi_mono_ns();
     wchar_t name[7 + PSMI_EVENT_NAME_LEN + 1];
     wmemcpy(name, L"Global\\", 7);
-    event_name(name + 7, id, expected);
+    psmi_event_name(name + 7, id, expected);
     name[7 + PSMI_EVENT_NAME_LEN] = L'\0';
     SECURITY_ATTRIBUTES sa = { .nLength = sizeof sa, .lpSecurityDescriptor = (void *)&everyone_sd };
+    if (psmi_test_wait_point != NULL)
+        psmi_test_wait_point(PSMI_TEST_BEFORE_CREATE, expected);
     HANDLE h = CreateEventExW(&sa, name, CREATE_EVENT_MANUAL_RESET, SYNCHRONIZE);
     if (h == NULL)
         return fail(GetLastError());
+    if (psmi_test_wait_point != NULL)
+        psmi_test_wait_point(PSMI_TEST_BEFORE_RECHECK, expected);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     uint64_t spent = psmi_mono_ns() - start; /* the sleep ends on time */
     if (__atomic_load_n(notify, __ATOMIC_RELAXED) != expected || spent >= timeout_ns) {
         CloseHandle(h);
         return PSMSGR_OK; /* the caller checks again */
     }
+    if (psmi_test_wait_point != NULL)
+        psmi_test_wait_point(PSMI_TEST_BEFORE_SLEEP, expected);
     DWORD r = WaitForSingleObject(h, ceil_ms(timeout_ns - spent));
     DWORD err = r == WAIT_FAILED ? GetLastError() : 0; /* before CloseHandle can change it */
     CloseHandle(h);
     if (r == WAIT_FAILED)
         return fail(err);
-    if (r == WAIT_TIMEOUT)
+    if (r == WAIT_TIMEOUT) {
+        if (psmi_test_wait_point != NULL)
+            psmi_test_wait_point(PSMI_TEST_TIMED_OUT, expected);
         return PSMSGR_E_TIMEOUT;
+    }
     if (__atomic_load_n(notify, __ATOMIC_ACQUIRE) == expected) { /* set by someone else */
         spent = psmi_mono_ns() - start;
         if (spent < timeout_ns)
