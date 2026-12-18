@@ -270,6 +270,16 @@ static inline int write_file(const char *path, const void *data, size_t n)
     return ok ? 0 : -1;
 }
 
+static inline int make_dir(const char *path)
+{
+    return CreateDirectoryW(wpath(path), NULL) ? 0 : -1;
+}
+
+static inline int remove_dir(const char *path)
+{
+    return RemoveDirectoryW(wpath(path)) ? 0 : -1;
+}
+
 static inline int create_file(const char *path)
 {
     HANDLE h = CreateFileW(wpath(path), GENERIC_WRITE, SHARE_ALL, NULL, CREATE_NEW,
@@ -427,6 +437,16 @@ static inline int write_file(const char *path, const void *data, size_t n)
     if (fd >= 0)
         close(fd);
     return rc;
+}
+
+static inline int make_dir(const char *path)
+{
+    return mkdir(path, 0700);
+}
+
+static inline int remove_dir(const char *path)
+{
+    return rmdir(path);
 }
 
 static inline int create_file(const char *path)

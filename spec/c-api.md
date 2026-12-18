@@ -378,7 +378,10 @@ its arguments as UTF-16 (`wmain`) and passes them to the library as UTF-8,
 so a non-ASCII `--dir` names the same directory as everywhere else.
 
 - **Raw view.** The data file is opened `O_RDONLY | O_NOFOLLOW` and read
-  with `pread`, never written. The header passes the attach checks of
+  with `pread`, never written. On Windows it is opened without following a
+  reparse point (a directory or reparse point is not a regular file) and
+  read through a read-only view, as the library reads (state-channel.md
+  §9.4). The header passes the attach checks of
   state-channel.md §6.1 before any other field is used, so a corrupt file
   is reported, never crashed on. The raw fields are a snapshot and may be
   torn while a writer is active.
@@ -394,7 +397,8 @@ so a non-ASCII `--dir` names the same directory as everywhere else.
   the `--hex` payload (`read`, at most the first 1 KiB shown).
 - **`--watch`** redraws whenever the value, the writer's liveness or the file
   changes: it blocks in `psmsgr_state_wait`, polls on `NO_NOTIFY` channels,
-  and exits 0 on `SIGINT` or `SIGTERM`. A missing or invalid channel is
-  shown and watched, not an error.
+  and exits 0 on `SIGINT` or `SIGTERM` (on Windows, Ctrl+C or Ctrl+Break,
+  seen within the 1 s wait). A missing or invalid channel is shown and
+  watched, not an error.
 - **Exit status:** 0 ok, 1 channel missing or invalid, 2 usage error
   (including an invalid name).

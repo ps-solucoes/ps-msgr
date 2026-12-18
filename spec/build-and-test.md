@@ -631,6 +631,11 @@ used.
     also waits, up to 5 s, until the channel's writer lock is free.
   - The PE ABI check does not run in `win-dev`: a sanitized DLL imports
     the sanitizer runtime.
+  - `test_dump` starts `psmsgr-dump.exe` with `CreateProcessW` and reads
+    its output with the CRLF line ends of a text-mode stdout as LF. A
+    `--watch` run is ended with `TerminateProcess`, since there is no
+    `SIGINT` to send a process that shares no console with the test, so its
+    exit status is checked on Linux only.
   - Windows only:
     - `RECREATE` and `unlink` while another process maps the channel, and
       an open racing an `unlink` that is held between setting the deletion

@@ -5,37 +5,190 @@
 #include "state_util.h"
 
 #include <inttypes.h>
-#include <poll.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#ifndef _WIN32
+#include <poll.h>
+#endif
 
 static char **tool_argv;
 static int tool_argc;
 
 typedef struct proc {
+#ifdef _WIN32
+    HANDLE process;
+    HANDLE out_pipe; /* read end of the child's stdout and stderr */
+#else
     pid_t pid;
     int fd; /* read end of the child's stdout and stderr */
+#endif
     size_t len;
     char out[65536];
 } proc;
 
 static proc run; /* static: too large for the stack under the sanitizers */
 
-/* Starts the tool with the test's --dir and the given NULL-terminated args. */
-static void proc_start(proc *p, ...)
+/* The tool's argv: the command from CTest, the test's --dir and `ap`. */
+static int tool_args(const char **argv, va_list ap)
 {
-    const char *argv[32];
     int n = 0;
     for (int i = 0; i < tool_argc; ++i)
         argv[n++] = tool_argv[i];
     argv[n++] = "--dir";
     argv[n++] = test_dir;
-    va_list ap;
-    va_start(ap, p);
     for (const char *a; (a = va_arg(ap, const char *)) != NULL && n < 31;)
         argv[n++] = a;
-    va_end(ap);
     argv[n] = NULL;
+    return n;
+}
+
+#ifdef _WIN32
+
+/* Appends `arg` to a command line, quoted as the C runtime parses it. */
+static void append_arg(wchar_t *cmd, size_t size, const char *arg)
+{
+    const wchar_t *w = wpath(arg); /* UTF-8 to UTF-16 */
+    size_t n = wcslen(cmd);
+    if (n != 0 && n + 1 < size)
+        cmd[n++] = L' ';
+    bool quote = *w == L'\0' || wcspbrk(w, L" \t\"") != NULL;
+    if (quote && n + 1 < size)
+        cmd[n++] = L'"';
+    for (;; ++w) {
+        size_t slashes = 0;
+        while (*w == L'\\') {
+            ++w;
+            ++slashes;
+        }
+        /* Backslashes are literal unless they precede a quote. */
+        size_t times = *w == L'"' || (*w == L'\0' && quote) ? 2 * slashes : slashes;
+        for (size_t i = 0; i < times && n + 1 < size; ++i)
+            cmd[n++] = L'\\';
+        if (*w == L'\0')
+            break;
+        if (*w == L'"' && n + 1 < size)
+            cmd[n++] = L'\\';
+        if (n + 1 < size)
+            cmd[n++] = *w;
+    }
+    if (quote && n + 1 < size)
+        cmd[n++] = L'"';
+    cmd[n] = L'\0';
+}
+
+/* Starts the tool with the test's --dir and the given NULL-terminated args. */
+static void proc_start(proc *p, ...)
+{
+    const char *argv[32];
+    va_list ap;
+    va_start(ap, p);
+    int argc = tool_args(argv, ap);
+    va_end(ap);
+    static wchar_t cmd[32768];
+    cmd[0] = L'\0';
+    for (int i = 0; i < argc; ++i)
+        append_arg(cmd, sizeof cmd / sizeof *cmd, argv[i]);
+
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE rd, wr;
+    assert_true(CreatePipe(&rd, &wr, &sa, 0));
+    assert_true(SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0));
+    /* The pipe's write end is the only handle the tool inherits. */
+    SIZE_T size = 0;
+    (void)InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = malloc(size);
+    assert_non_null(attrs);
+    assert_true(InitializeProcThreadAttributeList(attrs, 1, 0, &size));
+    assert_true(UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &wr,
+                                          sizeof wr, NULL, NULL));
+    STARTUPINFOEXW si = { 0 };
+    si.StartupInfo.cb = sizeof si;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdOutput = wr;
+    si.StartupInfo.hStdError = wr;
+    si.lpAttributeList = attrs;
+    PROCESS_INFORMATION pi;
+    fflush(NULL);
+    BOOL ok =
+        CreateProcessW(NULL, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                       NULL, NULL, &si.StartupInfo, &pi);
+    DWORD e = GetLastError();
+    DeleteProcThreadAttributeList(attrs);
+    free(attrs);
+    CloseHandle(wr);
+    if (!ok) {
+        CloseHandle(rd);
+        fail_msg("CreateProcessW %ls: error %lu", cmd, (unsigned long)e);
+    }
+    CloseHandle(pi.hThread);
+    p->process = pi.hProcess;
+    p->out_pipe = rd;
+    p->len = 0;
+    p->out[0] = '\0';
+}
+
+/* Reads output until `needle` appears (true), EOF or the timeout (false).
+ * NULL reads to EOF. */
+static bool proc_read_until(proc *p, const char *needle, int timeout_ms)
+{
+    uint64_t start = psmsgr_now_ns();
+    while (needle == NULL || strstr(p->out, needle) == NULL) {
+        if ((int)elapsed_ms(start) >= timeout_ms)
+            return false;
+        DWORD avail = 0;
+        if (!PeekNamedPipe(p->out_pipe, NULL, 0, NULL, &avail, NULL))
+            return needle == NULL; /* EOF: the tool exited */
+        if (avail == 0) {
+            Sleep(5);
+            continue;
+        }
+        if (p->len >= sizeof p->out - 1)
+            return false;
+        DWORD got = 0;
+        if (!ReadFile(p->out_pipe, p->out + p->len, (DWORD)(sizeof p->out - 1 - p->len), &got,
+                      NULL) ||
+            got == 0)
+            return needle == NULL;
+        /* The tool's text-mode stdout ends lines with CRLF: keep the LF. */
+        for (char *c = p->out + p->len, *end = c + got; c < end; ++c) {
+            if (*c != '\r')
+                p->out[p->len++] = *c;
+        }
+        p->out[p->len] = '\0';
+    }
+    return true;
+}
+
+/* Reads the rest of the output and reaps the tool: its exit code. */
+static int proc_wait(proc *p)
+{
+    assert_true(proc_read_until(p, NULL, 60000));
+    CloseHandle(p->out_pipe);
+    WaitForSingleObject(p->process, INFINITE);
+    DWORD code = 0;
+    (void)GetExitCodeProcess(p->process, &code);
+    CloseHandle(p->process);
+    return (int)code;
+}
+
+/* Ends a --watch run. Windows has no SIGINT to send a process that shares no
+ * console with the test, so the tool is terminated, and its exit code says
+ * nothing: 0 is reported. */
+static void proc_stop(proc *p)
+{
+    TerminateProcess(p->process, 0);
+}
+
+#else
+
+/* Starts the tool with the test's --dir and the given NULL-terminated args. */
+static void proc_start(proc *p, ...)
+{
+    const char *argv[32];
+    va_list ap;
+    va_start(ap, p);
+    (void)tool_args(argv, ap);
+    va_end(ap);
 
     int pipefd[2];
     assert_int_equal(pipe(pipefd), 0);
@@ -91,6 +244,14 @@ static int proc_wait(proc *p)
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
+/* Ends a --watch run as Ctrl-C does: the tool exits 0. */
+static void proc_stop(proc *p)
+{
+    kill(p->pid, SIGINT);
+}
+
+#endif
+
 #define dump(...) (proc_start(&run, __VA_ARGS__, (const char *)NULL), proc_wait(&run))
 
 #define assert_output(needle)                                                    \
@@ -141,7 +302,7 @@ static void never_published(void **state)
     assert_output("config_flags  0x00000000\n");
     assert_output("state         0x00000000\n");
     char pid[64];
-    snprintf(pid, sizeof pid, "writer_pid    %d\n", (int)getpid());
+    snprintf(pid, sizeof pid, "writer_pid    %" PRIu32 "\n", process_id());
     assert_output(pid);
     assert_output("latest        none (nothing published)");
     assert_output("writer        alive");
@@ -220,14 +381,14 @@ static void corrupt_header_exits_1(void **state)
     }
 
     /* Too short for a header; and not a regular file. */
-    assert_int_equal(truncate(data_path(CHAN), 100), 0);
+    assert_int_equal(write_file(data_path(CHAN), &good, 100), 0);
     assert_int_equal(dump(CHAN), 1);
     assert_output("shorter than a header");
-    assert_int_equal(unlink(data_path(CHAN)), 0);
-    assert_int_equal(mkdir(data_path(CHAN), 0700), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
+    assert_int_equal(make_dir(data_path(CHAN)), 0);
     assert_int_equal(dump(CHAN), 1);
     assert_output("not a regular file");
-    assert_int_equal(rmdir(data_path(CHAN)), 0);
+    assert_int_equal(remove_dir(data_path(CHAN)), 0);
 
     /* Random bytes. */
     unsigned char junk[4096];
@@ -235,10 +396,7 @@ static void corrupt_header_exits_1(void **state)
     for (int round = 0; round < 8; ++round) {
         for (size_t i = 0; i < sizeof junk; ++i)
             junk[i] = (unsigned char)rand();
-        int fd = open(data_path(CHAN), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-        assert_true(fd >= 0);
-        assert_int_equal(write(fd, junk, sizeof junk), (ssize_t)sizeof junk);
-        close(fd);
+        assert_int_equal(write_file(data_path(CHAN), junk, sizeof junk), 0);
         assert_int_equal(dump(CHAN), 1);
         assert_output("invalid channel file");
     }
@@ -358,7 +516,7 @@ static void watch_redraws_on_change(uint32_t flags)
     if (first)
         assert_rc(publish_str(w, "two", NULL), PSMSGR_OK);
     bool second = first && proc_read_until(&run, want[1], 30000);
-    kill(run.pid, SIGINT);
+    proc_stop(&run);
     int status = proc_wait(&run);
     psmsgr_state_writer_close(w);
     if (!second)

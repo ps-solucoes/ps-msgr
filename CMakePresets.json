@@ -77,8 +77,7 @@
       "inherits": "base",
       "toolchainFile": "${sourceDir}/cmake/x86_64-w64-mingw32.cmake",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "PSMSGR_BUILD_TOOLS": "OFF"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
     },
     {
@@ -89,8 +88,7 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "PSMSGR_SANITIZE": "address,undefined",
-        "PSMSGR_BUILD_TOOLS": "OFF"
+        "PSMSGR_SANITIZE": "address,undefined"
       }
     },
     {
@@ -100,8 +98,7 @@
       "toolchainFile": "${sourceDir}/cmake/x86_64-w64-mingw32.cmake",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "PSMSGR_BUILD_TOOLS": "OFF"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
     }
   ],
