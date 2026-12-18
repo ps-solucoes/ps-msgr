@@ -131,6 +131,9 @@ if(TARGET psmsgr-dump)
     # runs through the emulator too: exec passes straight to the host kernel.
     psmsgr_add_test(test_dump test_dump.c
         ARGS ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:psmsgr-dump>)
+    if(WIN32)
+        target_link_libraries(test_dump PRIVATE shell32) # CommandLineToArgvW
+    endif()
 endif()
 
 include(CheckLanguage)

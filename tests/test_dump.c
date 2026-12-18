@@ -7,7 +7,9 @@
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdbool.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <shellapi.h>
+#else
 #include <poll.h>
 #endif
 
@@ -108,10 +110,12 @@ static void proc_start(proc *p, ...)
     si.StartupInfo.hStdError = wr;
     si.lpAttributeList = attrs;
     PROCESS_INFORMATION pi;
+    HANDLE job = child_job(); /* kills the tool if the test dies first */
+    assert_non_null(job);
     fflush(NULL);
-    BOOL ok =
-        CreateProcessW(NULL, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-                       NULL, NULL, &si.StartupInfo, &pi);
+    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE,
+                             CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                             NULL, NULL, &si.StartupInfo, &pi);
     DWORD e = GetLastError();
     DeleteProcThreadAttributeList(attrs);
     free(attrs);
@@ -120,6 +124,12 @@ static void proc_start(proc *p, ...)
         CloseHandle(rd);
         fail_msg("CreateProcessW %ls: error %lu", cmd, (unsigned long)e);
     }
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        e = GetLastError();
+        TerminateProcess(pi.hProcess, 1);
+        fail_msg("AssignProcessToJobObject: error %lu", (unsigned long)e);
+    }
+    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     p->process = pi.hProcess;
     p->out_pipe = rd;
@@ -513,12 +523,13 @@ static void watch_redraws_on_change(uint32_t flags)
     snprintf(want[1], sizeof want[1], "value         generation %" PRIu32 ",", gen_after(gen, 1));
     proc_start(&run, CHAN, "--watch", (const char *)NULL);
     bool first = proc_read_until(&run, want[0], 30000);
-    if (first)
-        assert_rc(publish_str(w, "two", NULL), PSMSGR_OK);
-    bool second = first && proc_read_until(&run, want[1], 30000);
+    int published = first ? publish_str(w, "two", NULL) : PSMSGR_OK;
+    bool second = first && published == PSMSGR_OK && proc_read_until(&run, want[1], 30000);
+    /* The tool is stopped and reaped before anything is asserted. */
     proc_stop(&run);
     int status = proc_wait(&run);
     psmsgr_state_writer_close(w);
+    assert_rc(published, PSMSGR_OK);
     if (!second)
         cmocka_print_error("output:\n%s\n", run.out);
     assert_true(second);
@@ -535,8 +546,76 @@ static void watch_polls_without_notify(void **state)
     watch_redraws_on_change(PSMSGR_STATE_NO_NOTIFY);
 }
 
+#ifdef _WIN32
+/* The tool reads the file the library opens: the directory resolved as
+ * state-channel.md §9.1 says, not used as given. "sub " names "sub" (Win32
+ * normalization drops the trailing space), while a verbatim path can create
+ * a "sub " too; and a verbatim --dir is used as is. */
+static void dir_is_resolved_like_the_library(void **state)
+{
+    char sub[600], sub_space[600], verbatim[600], verbatim_space[600];
+    snprintf(sub, sizeof sub, "%s\\sub", test_dir);
+    snprintf(sub_space, sizeof sub_space, "%s ", sub);
+    snprintf(verbatim, sizeof verbatim, "\\\\?\\%s", sub);
+    snprintf(verbatim_space, sizeof verbatim_space, "%s ", verbatim);
+    assert_int_equal(make_dir(sub), 0);
+    assert_int_equal(make_dir(verbatim_space), 0);
+
+    psmsgr_state_writer *w = NULL, *other = NULL;
+    psmsgr_state_options o = make_opts(64, 2, 0);
+    o.dir = sub;
+    assert_rc(psmsgr_state_writer_open(CHAN, &o, &w), PSMSGR_OK);
+    o = make_opts(320, 2, 0);
+    o.dir = verbatim_space;
+    assert_rc(psmsgr_state_writer_open(CHAN, &o, &other), PSMSGR_OK);
+
+    assert_int_equal(dump("--dir", sub_space, CHAN), 0);
+    assert_output("capacity      64\n");
+    assert_null(strstr(run.out, "capacity      320"));
+    assert_int_equal(dump("--dir", verbatim, CHAN), 0);
+    assert_output("capacity      64\n");
+    assert_int_equal(dump("--dir", verbatim_space, CHAN), 0);
+    assert_output("capacity      320\n");
+
+    psmsgr_state_writer_close(other);
+    psmsgr_state_writer_close(w);
+    /* What the fixture's cleanup, by Win32 paths, cannot name. */
+    char path[700];
+    snprintf(path, sizeof path, "%s\\psmsgr.%s.state", verbatim_space, CHAN);
+    assert_int_equal(remove_file(path), 0);
+    snprintf(path, sizeof path, "%s\\psmsgr.%s.lock", verbatim_space, CHAN);
+    (void)remove_file(path);
+    assert_int_equal(remove_dir(verbatim_space), 0);
+}
+
+/* The arguments as UTF-8: the C runtime passes main() the ANSI code page's. */
+static char **utf8_argv(int *argc)
+{
+    wchar_t **w = CommandLineToArgvW(GetCommandLineW(), argc);
+    char **argv = w != NULL ? calloc((size_t)*argc + 1, sizeof *argv) : NULL;
+    if (argv == NULL) {
+        fprintf(stderr, "cannot read the command line\n");
+        exit(2);
+    }
+    for (int i = 0; i < *argc; ++i) {
+        int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w[i], -1, NULL, 0, NULL, NULL);
+        if (n <= 0 || (argv[i] = malloc((size_t)n)) == NULL ||
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w[i], -1, argv[i], n, NULL, NULL) !=
+                n) {
+            fprintf(stderr, "argument %d is not valid UTF-16\n", i);
+            exit(2);
+        }
+    }
+    LocalFree(w);
+    return argv;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    argv = utf8_argv(&argc);
+#endif
     if (argc < 2) {
         fprintf(stderr, "usage: %s <command to run psmsgr-dump>...\n", argv[0]);
         return 2;
@@ -557,6 +636,9 @@ int main(int argc, char **argv)
         TEST(hex_dumps_the_latest_payload),
         TEST(watch_with_notify),
         TEST(watch_polls_without_notify),
+#ifdef _WIN32
+        TEST(dir_is_resolved_like_the_library),
+#endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

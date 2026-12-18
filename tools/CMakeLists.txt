@@ -2,7 +2,13 @@
 
 # Public API through the shared library, plus layout.h for the raw view.
 add_executable(psmsgr-dump psmsgr-dump.c)
-target_link_libraries(psmsgr-dump PRIVATE psmsgr psmsgr_flags)
+# On Windows the static library: the tool opens the data file by the path the
+# library resolves (psmi_paths_init), which the DLL does not export.
+if(WIN32)
+    target_link_libraries(psmsgr-dump PRIVATE psmsgr_static psmsgr_flags)
+else()
+    target_link_libraries(psmsgr-dump PRIVATE psmsgr psmsgr_flags)
+endif()
 target_include_directories(psmsgr-dump PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(psmsgr-dump PRIVATE ${_psmsgr_os_defs})
 if(WIN32)

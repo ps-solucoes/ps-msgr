@@ -11,6 +11,7 @@
 #include <psmsgr/psmsgr.h>
 
 #include "layout.h"
+#include "os.h"
 
 #include <errno.h>
 #include <getopt.h>
@@ -82,11 +83,19 @@ __attribute__((format(printf, 1, 2))) static void error(const char *fmt, ...)
     fputc('\n', stderr);
 }
 
+#ifndef _WIN32
 static void on_signal(int sig)
 {
     (void)sig;
     stop = 1;
 }
+#endif
+
+/* The data file: opened by `file`, shown as `shown` (UTF-8). */
+typedef struct target {
+    const psmi_char *file;
+    const char *shown;
+} target;
 
 /* ---- formatting ------------------------------------------------------------ */
 
@@ -262,28 +271,18 @@ typedef struct raw_file {
 } raw_file;
 
 /* 0, or EXIT_INVALID after printing why. */
-static int raw_open(const char *path, raw_file *f)
+static int raw_open(const target *t, raw_file *f)
 {
     *f = (raw_file){ NULL, 0 };
-    wchar_t *wpath = NULL;
-    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
-    if (n > 0 && (wpath = malloc((size_t)n * sizeof *wpath)) != NULL)
-        n = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, n);
-    if (wpath == NULL || n <= 0) {
-        free(wpath);
-        error("cannot open %s: invalid path", path);
-        return EXIT_INVALID;
-    }
     HANDLE h = CreateFileW(
-        wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        t->file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    free(wpath);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
         if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND)
-            error("channel not found: %s", path);
+            error("channel not found: %s", t->shown);
         else
-            error("cannot open %s: Windows error %lu", path, (unsigned long)e);
+            error("cannot open %s: Windows error %lu", t->shown, (unsigned long)e);
         return EXIT_INVALID;
     }
     int rc = EXIT_INVALID;
@@ -291,11 +290,11 @@ static int raw_open(const char *path, raw_file *f)
     LARGE_INTEGER size;
     if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag) ||
         !GetFileSizeEx(h, &size)) {
-        error("cannot stat %s: Windows error %lu", path, (unsigned long)GetLastError());
+        error("cannot stat %s: Windows error %lu", t->shown, (unsigned long)GetLastError());
         goto out;
     }
     if (tag.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
-        error("invalid channel file %s: not a regular file", path);
+        error("invalid channel file %s: not a regular file", t->shown);
         goto out;
     }
     rc = 0;
@@ -306,7 +305,7 @@ static int raw_open(const char *path, raw_file *f)
     if (m != NULL)
         CloseHandle(m);
     if (f->view == NULL) {
-        error("cannot map %s: Windows error %lu", path, (unsigned long)GetLastError());
+        error("cannot map %s: Windows error %lu", t->shown, (unsigned long)GetLastError());
         rc = EXIT_INVALID;
         goto out;
     }
@@ -338,21 +337,21 @@ typedef struct raw_file {
 } raw_file;
 
 /* 0, or EXIT_INVALID after printing why. */
-static int raw_open(const char *path, raw_file *f)
+static int raw_open(const target *t, raw_file *f)
 {
-    f->fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    f->fd = open(t->file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (f->fd < 0) {
         if (errno == ENOENT)
-            error("channel not found: %s", path);
+            error("channel not found: %s", t->shown);
         else
-            error("cannot open %s: %s", path, strerror(errno));
+            error("cannot open %s: %s", t->shown, strerror(errno));
         return EXIT_INVALID;
     }
     struct stat st;
     if (fstat(f->fd, &st) != 0) {
-        error("cannot stat %s: %s", path, strerror(errno));
+        error("cannot stat %s: %s", t->shown, strerror(errno));
     } else if (!S_ISREG(st.st_mode)) {
-        error("invalid channel file %s: not a regular file", path);
+        error("invalid channel file %s: not a regular file", t->shown);
     } else {
         f->size = (uint64_t)st.st_size;
         return 0;
@@ -375,23 +374,23 @@ static void raw_close(raw_file *f)
 
 /* Prints the raw view of the data file. Returns 0 or EXIT_INVALID. `*read_ok`
  * is true iff the whole view was read, even if `latest` is invalid. */
-static int dump_raw(const char *path, bool *read_ok)
+static int dump_raw(const target *t, bool *read_ok)
 {
     *read_ok = false;
     raw_file f;
-    if (raw_open(path, &f) != 0)
+    if (raw_open(t, &f) != 0)
         return EXIT_INVALID;
     int rc = EXIT_INVALID;
     psmi_header h;
     psmi_slot slots[PSMI_MAX_SLOTS];
     const char *problem = NULL;
     if (f.size < sizeof h || !raw_read(&f, &h, sizeof h, 0)) {
-        error("invalid channel file %s: shorter than a header", path);
+        error("invalid channel file %s: shorter than a header", t->shown);
         goto out;
     }
     print_header(&h);
     if ((problem = header_problem(&h, f.size)) != NULL) {
-        error("invalid channel file %s: %s", path, problem);
+        error("invalid channel file %s: %s", t->shown, problem);
         goto out;
     }
     /* The header copy is older than the slots read below; reread `latest`
@@ -409,7 +408,7 @@ static int dump_raw(const char *path, bool *read_ok)
     print_slots(slots, &h, latest);
     goto out;
 short_read:
-    error("%s changed size while being read", path);
+    error("%s changed size while being read", t->shown);
 out:
     raw_close(&f);
     return rc;
@@ -482,11 +481,11 @@ static void print_hex(psmsgr_state_reader *r)
     free(buf);
 }
 
-static int dump(psmsgr_state_reader *r, const options *o, const char *path)
+static int dump(psmsgr_state_reader *r, const options *o, const target *t)
 {
-    printf("channel       %s (%s)\n", o->name, path);
+    printf("channel       %s (%s)\n", o->name, t->shown);
     bool read_ok;
-    int rc = dump_raw(path, &read_ok);
+    int rc = dump_raw(t, &read_ok);
     print_liveness(r);
     if (read_ok) {
         print_value(r);
@@ -508,18 +507,13 @@ typedef struct watch_key {
     int alive;
 } watch_key;
 
-static watch_key watch_key_of(psmsgr_state_reader *r, const char *path)
+static watch_key watch_key_of(psmsgr_state_reader *r, const target *t)
 {
     watch_key k = { 0 };
 #ifdef _WIN32
-    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
-    wchar_t *wpath = n > 0 ? malloc((size_t)n * sizeof *wpath) : NULL;
-    HANDLE h = INVALID_HANDLE_VALUE;
-    if (wpath != NULL && MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, n) == n)
-        h = CreateFileW(wpath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-                        NULL);
-    free(wpath);
+    HANDLE h =
+        CreateFileW(t->file, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
     FILE_ID_INFO id;
     if (h != INVALID_HANDLE_VALUE) {
         if (GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof id)) {
@@ -530,7 +524,7 @@ static watch_key watch_key_of(psmsgr_state_reader *r, const char *path)
     }
 #else
     struct stat st;
-    if (lstat(path, &st) == 0) {
+    if (lstat(t->file, &st) == 0) {
         k.dev = (uint64_t)st.st_dev;
         memcpy(k.id, &st.st_ino, sizeof st.st_ino);
     }
@@ -554,19 +548,36 @@ static void sleep_ms(unsigned ms)
     Sleep(ms);
 }
 
-/* Ctrl-C and Ctrl-Break set `stop` (the C runtime runs the handler on a
- * thread of its own); a wait sees it within WATCH_TIMEOUT_MS. The console
- * draws the redraw's escape sequences once asked to. */
+/* Ctrl+C and Ctrl+Break set `stop`, every time (a handler installed with
+ * signal() is reset after the first); a wait sees it within
+ * WATCH_TIMEOUT_MS. The others (closing the console) end the process. */
+static BOOL WINAPI on_ctrl(DWORD event)
+{
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT)
+        return FALSE;
+    stop = 1;
+    return TRUE;
+}
+
+static HANDLE console_out = INVALID_HANDLE_VALUE;
+static DWORD console_mode;
+
+static void restore_console_mode(void)
+{
+    (void)SetConsoleMode(console_out, console_mode);
+}
+
+/* Returns whether stdout is a console, which then draws the redraw's escape
+ * sequences until the tool exits. */
 static bool watch_setup(void)
 {
-    (void)signal(SIGINT, on_signal);
-    (void)signal(SIGBREAK, on_signal);
+    (void)SetConsoleCtrlHandler(on_ctrl, TRUE);
     if (_isatty(_fileno(stdout)) == 0)
         return false;
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode;
-    if (GetConsoleMode(out, &mode))
-        (void)SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    console_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (GetConsoleMode(console_out, &console_mode) &&
+        SetConsoleMode(console_out, console_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+        (void)atexit(restore_console_mode);
     return true;
 }
 #else
@@ -588,16 +599,16 @@ static bool watch_setup(void)
 }
 #endif
 
-static int watch(psmsgr_state_reader *r, const options *o, const char *path)
+static int watch(psmsgr_state_reader *r, const options *o, const target *t)
 {
     bool tty = watch_setup();
-    watch_key key = watch_key_of(r, path);
+    watch_key key = watch_key_of(r, t);
     for (bool first = true; !stop; first = false) {
         if (tty)
             fputs("\033[H\033[2J", stdout);
         else if (!first)
             putchar('\n');
-        (void)dump(r, o, path);
+        (void)dump(r, o, t);
 
         watch_key next = key;
         while (!stop && watch_key_equal(&next, &key)) {
@@ -605,7 +616,7 @@ static int watch(psmsgr_state_reader *r, const options *o, const char *path)
             if (rc != PSMSGR_OK && rc != PSMSGR_E_TIMEOUT && rc != PSMSGR_E_INTR)
                 sleep_ms(WATCH_POLL_MS); /* NOTSUP (NO_NOTIFY), FORMAT, SYS */
             if (!stop)
-                next = watch_key_of(r, path);
+                next = watch_key_of(r, t);
         }
         key = next;
     }
@@ -636,17 +647,20 @@ static char *utf8(const wchar_t *w)
     return s;
 }
 
-/* $PSMSGR_DIR as UTF-8, read as the library reads it (not through the ANSI
- * code page), or NULL when unset. */
-static const char *env_dir(void)
+static UINT console_cp;
+
+static void restore_console_cp(void)
 {
-    const wchar_t *w = _wgetenv(L"PSMSGR_DIR");
-    return w != NULL ? utf8(w) : NULL;
+    (void)SetConsoleOutputCP(console_cp);
 }
-#else
-static const char *env_dir(void)
+
+/* The output is UTF-8 (a path can be anything): a console is told so until
+ * the tool exits. */
+static void console_utf8(void)
 {
-    return getenv("PSMSGR_DIR");
+    console_cp = GetConsoleOutputCP(); /* 0: no console */
+    if (console_cp != 0 && console_cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
+        (void)atexit(restore_console_cp);
 }
 #endif
 
@@ -677,8 +691,8 @@ static int run(int argc, char **argv)
     /* Validates the name (and dir) before it goes into a path. */
     psmsgr_state_reader *r = NULL;
 #ifdef _WIN32
-    const char *env = env_dir();
-    if (o.dir == NULL && (env == NULL || env[0] == '\0'))
+    const wchar_t *env = _wgetenv(L"PSMSGR_DIR");
+    if (o.dir == NULL && (env == NULL || env[0] == L'\0'))
         return usage_error("no channel directory: give --dir or set PSMSGR_DIR");
 #endif
     int rc = psmsgr_state_reader_open(o.name, o.dir, &r);
@@ -689,24 +703,42 @@ static int run(int argc, char **argv)
         return EXIT_INVALID;
     }
 
-    /* The library's directory rule (state-channel.md §2, §9.1). */
+    /* The data file's path as the library builds it (state-channel.md §2,
+     * §9.1). On Windows that resolves it to an absolute verbatim path, so
+     * the tool links the static library for it. */
+#ifdef _WIN32
+    psmi_paths paths;
+    if (psmi_paths_init(&paths, o.dir, o.name) != PSMSGR_OK) {
+        psmsgr_state_reader_close(r);
+        error("%s", strerror(errno));
+        return EXIT_INVALID;
+    }
+    target t = { paths.data, utf8(paths.data) };
+#else
     const char *dir = o.dir;
     if (dir == NULL) {
-        dir = env_dir();
+        dir = getenv("PSMSGR_DIR");
         if (dir == NULL || dir[0] == '\0')
-            dir = "/dev/shm"; /* not on Windows: the open above failed */
+            dir = "/dev/shm";
     }
     size_t len = strlen(dir) + strlen(o.name) + sizeof "/psmsgr..state";
     char *path = malloc(len);
-    if (path == NULL) {
-        psmsgr_state_reader_close(r);
+    if (path != NULL)
+        snprintf(path, len, "%s/psmsgr.%s.state", dir, o.name);
+    target t = { path, path };
+#endif
+    if (t.shown == NULL) {
         error("out of memory");
-        return EXIT_INVALID;
+        rc = EXIT_INVALID;
+    } else {
+        rc = o.watch ? watch(r, &o, &t) : dump(r, &o, &t);
     }
-    snprintf(path, len, "%s/psmsgr.%s.state", dir, o.name);
-
-    rc = o.watch ? watch(r, &o, path) : dump(r, &o, path);
+#ifdef _WIN32
+    free((char *)(uintptr_t)t.shown);
+    psmi_paths_free(&paths);
+#else
     free(path);
+#endif
     psmsgr_state_reader_close(r);
     return rc;
 }
@@ -720,6 +752,7 @@ int wmain(int argc, wchar_t **wargv)
         error("out of memory");
         return EXIT_INVALID;
     }
+    console_utf8();
     for (int i = 0; i < argc; ++i) {
         if ((argv[i] = utf8(wargv[i])) == NULL)
             return usage_error("an argument is not valid UTF-16");

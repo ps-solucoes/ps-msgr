@@ -375,13 +375,16 @@ read-only raw header view, and it is shipped in `psmsgr-tools` for
 debugging on the target. On Windows it is `psmsgr-dump.exe`, in the
 release zip (build-and-test.md), and `--watch` exits 0 on Ctrl+C. It takes
 its arguments as UTF-16 (`wmain`) and passes them to the library as UTF-8,
-so a non-ASCII `--dir` names the same directory as everywhere else.
+so a non-ASCII `--dir` names the same directory as everywhere else, and it
+writes UTF-8: a console is switched to UTF-8 output until the tool exits.
 
 - **Raw view.** The data file is opened `O_RDONLY | O_NOFOLLOW` and read
   with `pread`, never written. On Windows it is opened without following a
   reparse point (a directory or reparse point is not a regular file) and
   read through a read-only view, as the library reads (state-channel.md
-  §9.4). The header passes the attach checks of
+  §9.4). It is opened by the path the library resolves (§9.1, the absolute
+  verbatim path that is also shown), so the raw view and the API read the
+  same file: the tool links the static library for it. The header passes the attach checks of
   state-channel.md §6.1 before any other field is used, so a corrupt file
   is reported, never crashed on. The raw fields are a snapshot and may be
   torn while a writer is active.
@@ -398,7 +401,8 @@ so a non-ASCII `--dir` names the same directory as everywhere else.
 - **`--watch`** redraws whenever the value, the writer's liveness or the file
   changes: it blocks in `psmsgr_state_wait`, polls on `NO_NOTIFY` channels,
   and exits 0 on `SIGINT` or `SIGTERM` (on Windows, Ctrl+C or Ctrl+Break,
-  seen within the 1 s wait). A missing or invalid channel is shown and
+  however often, seen within the 1 s wait; the console's output mode is
+  restored on exit). A missing or invalid channel is shown and
   watched, not an error.
 - **Exit status:** 0 ok, 1 channel missing or invalid, 2 usage error
   (including an invalid name).
