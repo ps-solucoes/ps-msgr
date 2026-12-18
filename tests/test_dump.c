@@ -179,7 +179,7 @@ static void retired_channel(void **state)
     psmsgr_state_writer_close(w);
     uint32_t st = PSMI_STATE_RETIRED;
     assert_int_equal(
-        raw_write(data_path(CHAN), &st, sizeof st, (off_t)offsetof(psmi_header, state)), 0);
+        raw_write(data_path(CHAN), &st, sizeof st, (uint64_t)offsetof(psmi_header, state)), 0);
 
     assert_int_equal(dump(CHAN), 0);
     assert_output("state         0x00000001 RETIRED");
@@ -213,7 +213,7 @@ static void corrupt_header_exits_1(void **state)
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         assert_int_equal(raw_write(data_path(CHAN), &good, sizeof good, 0), 0);
         size_t n = cases[i].off == offsetof(psmi_header, version_major) ? 2 : 4;
-        assert_int_equal(raw_write(data_path(CHAN), &cases[i].value, n, (off_t)cases[i].off), 0);
+        assert_int_equal(raw_write(data_path(CHAN), &cases[i].value, n, (uint64_t)cases[i].off), 0);
         assert_int_equal(dump(CHAN), 1);
         assert_output("invalid channel file");
         assert_output(cases[i].message);
@@ -258,9 +258,10 @@ static void stale_latest_and_odd_seq_are_flagged(void **state)
     uint32_t odd = 3;
     uint32_t other = (slot + 1) % h.slot_count;
     assert_int_equal(
-        raw_write(data_path(CHAN), &stale, sizeof stale, (off_t)offsetof(psmi_header, latest)), 0);
+        raw_write(data_path(CHAN), &stale, sizeof stale, (uint64_t)offsetof(psmi_header, latest)),
+        0);
     assert_int_equal(raw_write(data_path(CHAN), &odd, sizeof odd,
-                               (off_t)(PSMI_HEADER_SIZE + (uint64_t)other * h.slot_stride)),
+                               (uint64_t)(PSMI_HEADER_SIZE + (uint64_t)other * h.slot_stride)),
                      0);
 
     assert_int_equal(dump(CHAN), 0);
@@ -278,7 +279,7 @@ static void out_of_range_latest_is_invalid(void **state)
 
     uint32_t bad = 5; /* slot 5 of 3 */
     assert_int_equal(
-        raw_write(data_path(CHAN), &bad, sizeof bad, (off_t)offsetof(psmi_header, latest)), 0);
+        raw_write(data_path(CHAN), &bad, sizeof bad, (uint64_t)offsetof(psmi_header, latest)), 0);
     assert_int_equal(dump(CHAN), 1);
     assert_output("INVALID: readers get FORMAT");
     assert_output("value         invalid channel format");
@@ -294,9 +295,9 @@ static void oversized_latest_length_is_invalid(void **state)
     psmi_header h;
     assert_int_equal(raw_header(CHAN, &h), 0);
     uint32_t length = h.capacity + 1;
-    off_t slot = (off_t)(PSMI_HEADER_SIZE + (uint64_t)psmi_latest_slot(h.latest) * h.slot_stride);
+    uint64_t slot = PSMI_HEADER_SIZE + (uint64_t)psmi_latest_slot(h.latest) * h.slot_stride;
     assert_int_equal(raw_write(data_path(CHAN), &length, sizeof length,
-                               slot + (off_t)offsetof(psmi_slot, length)),
+                               slot + (uint64_t)offsetof(psmi_slot, length)),
                      0);
 
     assert_int_equal(dump(CHAN), 1);

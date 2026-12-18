@@ -80,6 +80,29 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "PSMSGR_BUILD_TOOLS": "OFF"
       }
+    },
+    {
+      "name": "win-dev",
+      "displayName": "Windows x64 debug, ASan + UBSan (on a Windows host, llvm-mingw in LLVM_MINGW)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/x86_64-w64-mingw32.cmake",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PSMSGR_SANITIZE": "address,undefined",
+        "PSMSGR_BUILD_TOOLS": "OFF"
+      }
+    },
+    {
+      "name": "win-release",
+      "displayName": "Windows x64 release (on a Windows host, llvm-mingw in LLVM_MINGW)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/x86_64-w64-mingw32.cmake",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "PSMSGR_BUILD_TOOLS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -89,7 +112,9 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "armhf", "configurePreset": "armhf" },
     { "name": "armhf-release", "configurePreset": "armhf-release" },
-    { "name": "mingw-x64", "configurePreset": "mingw-x64" }
+    { "name": "mingw-x64", "configurePreset": "mingw-x64" },
+    { "name": "win-dev", "configurePreset": "win-dev" },
+    { "name": "win-release", "configurePreset": "win-release" }
   ],
   "testPresets": [
     {
@@ -104,7 +129,9 @@
     { "name": "release", "inherits": "base", "configurePreset": "release" },
     { "name": "armhf", "inherits": "base", "configurePreset": "armhf" },
     { "name": "armhf-release", "inherits": "base", "configurePreset": "armhf-release" },
-    { "name": "mingw-x64", "inherits": "base", "configurePreset": "mingw-x64" }
+    { "name": "mingw-x64", "inherits": "base", "configurePreset": "mingw-x64" },
+    { "name": "win-dev", "inherits": "base", "configurePreset": "win-dev" },
+    { "name": "win-release", "inherits": "base", "configurePreset": "win-release" }
   ],
   "packagePresets": [
     { "name": "release", "configurePreset": "release", "generators": [ "DEB" ] },
@@ -167,6 +194,22 @@
         { "type": "configure", "name": "mingw-x64" },
         { "type": "build", "name": "mingw-x64" },
         { "type": "test", "name": "mingw-x64" }
+      ]
+    },
+    {
+      "name": "win-dev",
+      "steps": [
+        { "type": "configure", "name": "win-dev" },
+        { "type": "build", "name": "win-dev" },
+        { "type": "test", "name": "win-dev" }
+      ]
+    },
+    {
+      "name": "win-release",
+      "steps": [
+        { "type": "configure", "name": "win-release" },
+        { "type": "build", "name": "win-release" },
+        { "type": "test", "name": "win-release" }
       ]
     }
   ]

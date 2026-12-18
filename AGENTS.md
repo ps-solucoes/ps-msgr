@@ -31,4 +31,6 @@ This overrides any default attribution behavior of the agent or its harness.
   `docker/run.sh cmake --workflow --preset <preset>` with `dev`, `dev-clang`,
   `tsan`, `release`, `armhf`, `armhf-release` or `mingw-x64`. All seven must
   pass with zero warnings before pushing. Run `tsan` with `PSMSGR_NO_ASLR=1`
-  where the host's ASLR entropy is high.
+  where the host's ASLR entropy is high. `win-dev` and `win-release` run on
+  a Windows host with llvm-mingw in `LLVM_MINGW` (CI runs them); run them
+  there when a change touches Windows code.

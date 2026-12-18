@@ -8,7 +8,7 @@ set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 
 if(DEFINED ENV{LLVM_MINGW})
-    set(_llvm_mingw "$ENV{LLVM_MINGW}")
+    file(TO_CMAKE_PATH "$ENV{LLVM_MINGW}" _llvm_mingw) # C:\... on a Windows host
 else()
     set(_llvm_mingw /opt/llvm-mingw)
 endif()

@@ -4,13 +4,21 @@
  * corrupt channel files from the outside. */
 #include "state_util.h"
 
-#include <pthread.h>
+#ifndef _WIN32
 #include <sched.h>
-#include <stdbool.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#endif
+
+/* A test that does not apply on this system, with the reason. */
+#define NOT_HERE(test_fn, reason)      \
+    static void test_fn(void **state)  \
+    {                                  \
+        print_message("%s\n", reason); \
+        skip();                        \
+    }
 
 /* ---- names and options ------------------------------------------------------ */
 
@@ -70,7 +78,7 @@ static void options_defaults_and_limits(void **state)
     o.dir = "";
     assert_rc(psmsgr_state_writer_open(CHAN, &o, &w), PSMSGR_E_INVAL);
     assert_rc(psmsgr_state_writer_open(CHAN, &o, NULL), PSMSGR_E_INVAL);
-    assert_int_not_equal(access(lock_path(CHAN), F_OK), 0); /* nothing created */
+    assert_false(path_exists(lock_path(CHAN))); /* nothing created */
 
     /* Limits are inclusive. */
     assert_rc(open_writer(CHAN, PSMSGR_STATE_MAX_CAPACITY, 2, 0, &w), PSMSGR_OK);
@@ -85,9 +93,9 @@ static void options_defaults_and_limits(void **state)
     o.payload_type = 77;
     o.struct_size = (uint32_t)offsetof(psmsgr_state_options, payload_type);
     o.dir = NULL; /* not covered either: the default applies */
-    setenv("PSMSGR_DIR", test_dir, 1);
+    set_env("PSMSGR_DIR", test_dir);
     assert_rc(psmsgr_state_writer_open("short", &o, &w), PSMSGR_OK);
-    unsetenv("PSMSGR_DIR");
+    unset_env("PSMSGR_DIR");
     psmsgr_state_writer_close(w);
     psmi_header h;
     assert_int_equal(raw_header("short", &h), 0);
@@ -133,19 +141,19 @@ static void options_init_sized(void **state)
 
 static void dir_comes_from_env_once(void **state)
 {
-    setenv("PSMSGR_DIR", test_dir, 1);
+    set_env("PSMSGR_DIR", test_dir);
     psmsgr_state_writer *w = NULL;
     psmsgr_state_reader *r = NULL;
     assert_rc(psmsgr_state_writer_open(CHAN, NULL, &w), PSMSGR_OK); /* NULL: all defaults */
     assert_rc(psmsgr_state_reader_open(CHAN, NULL, &r), PSMSGR_OK);
-    setenv("PSMSGR_DIR", "/nonexistent", 1); /* too late for both handles */
+    set_env("PSMSGR_DIR", "/nonexistent"); /* too late for both handles */
     assert_non_null(w);
     assert_non_null(r);
-    assert_int_equal(access(data_path(CHAN), F_OK), 0);
+    assert_true(path_exists(data_path(CHAN)));
     assert_rc(psmsgr_state_publish(w, NULL, 0, NULL), PSMSGR_OK);
     psmsgr_state_info info;
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_OK);
-    unsetenv("PSMSGR_DIR");
+    unset_env("PSMSGR_DIR");
     psmsgr_state_reader_close(r);
     psmsgr_state_writer_close(w);
 }
@@ -160,12 +168,14 @@ static void create_then_reuse(void **state)
     o.mode = 0640;
     assert_rc(psmsgr_state_writer_open(CHAN, &o, &w), PSMSGR_OK);
 
+    assert_int_equal(file_size(data_path(CHAN)), 128 + 3 * 64);
+#ifndef _WIN32 /* the mode is ignored on Windows (§9.1) */
     struct stat st;
     assert_int_equal(stat(data_path(CHAN), &st), 0);
     assert_uint_equal(st.st_mode & 07777, 0640); /* fchmod: independent of the umask */
-    assert_int_equal(st.st_size, 128 + 3 * 64);
     assert_int_equal(stat(lock_path(CHAN), &st), 0);
     assert_uint_equal(st.st_mode & 07777, 0640);
+#endif
 
     psmi_header h;
     assert_int_equal(raw_header(CHAN, &h), 0);
@@ -183,7 +193,7 @@ static void create_then_reuse(void **state)
     assert_uint_equal(h.state, 0);
     assert_uint_equal(h.latest, PSMI_LATEST_NONE);
     assert_uint_equal(h.notify, 0);
-    assert_uint_equal(h.writer_pid, (uint32_t)getpid());
+    assert_uint_equal(h.writer_pid, process_id());
     assert_true(h.created_realtime_ns > 0);
 
     uint32_t gen = 0, first;
@@ -195,12 +205,12 @@ static void create_then_reuse(void **state)
     assert_int_equal(raw_header(CHAN, &h), 0);
     assert_uint_equal(h.latest, psmi_latest(2, 2)); /* slot 2, committed once */
     assert_uint_equal(h.notify, 3);
-    ino_t ino = inode_of(data_path(CHAN));
+    uint64_t ino = file_id(data_path(CHAN));
     psmsgr_state_writer_close(w);
 
     /* Reuse: same file, generation carried across the restart. */
     assert_rc(psmsgr_state_writer_open(CHAN, &o, &w), PSMSGR_OK);
-    assert_uint_equal(inode_of(data_path(CHAN)), ino);
+    assert_uint_equal(file_id(data_path(CHAN)), ino);
     assert_rc(publish_str(w, "four", &gen), PSMSGR_OK);
     assert_uint_equal(gen, gen_after(first, 3));
     assert_int_equal(raw_header(CHAN, &h), 0);
@@ -249,9 +259,9 @@ static void mismatch_and_recreate(void **state)
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_OK);
     assert_uint_equal(info.generation, old_gen);
 
-    ino_t ino = inode_of(data_path(CHAN));
+    uint64_t ino = file_id(data_path(CHAN));
     assert_rc(open_writer(CHAN, 32, 3, PSMSGR_STATE_RECREATE, &w), PSMSGR_OK);
-    assert_uint_not_equal(inode_of(data_path(CHAN)), ino);
+    assert_uint_not_equal(file_id(data_path(CHAN)), ino);
     assert_uint_equal(psmsgr_state_writer_capacity(w), 32);
 
     /* The reader follows the retire to the new, still empty file. */
@@ -268,9 +278,9 @@ static void mismatch_and_recreate(void **state)
 
     /* RECREATE on a compatible file is a plain reuse. */
     psmsgr_state_writer_close(w);
-    ino = inode_of(data_path(CHAN));
+    ino = file_id(data_path(CHAN));
     assert_rc(open_writer(CHAN, 32, 3, PSMSGR_STATE_RECREATE, &w), PSMSGR_OK);
-    assert_uint_equal(inode_of(data_path(CHAN)), ino);
+    assert_uint_equal(file_id(data_path(CHAN)), ino);
     psmsgr_state_writer_close(w);
     psmsgr_state_reader_close(r);
 }
@@ -366,17 +376,14 @@ static void crash_mid_publish(void **state)
     const char *other = chan_path(CHAN, ".state.tmp.AbC123.state");
     const char *short_ = chan_path(CHAN, ".state.tmp.abc");
     const char *files[] = { tmp, other, short_ };
-    for (int i = 0; i < 3; ++i) {
-        int fd = open(files[i], O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
-        assert_true(fd >= 0);
-        close(fd);
-    }
+    for (int i = 0; i < 3; ++i)
+        assert_int_equal(create_file(files[i]), 0);
 
     psmsgr_state_writer *w = NULL;
     assert_rc(open_writer(CHAN, 16, 3, 0, &w), PSMSGR_OK);
-    assert_int_not_equal(access(tmp, F_OK), 0);
-    assert_int_equal(access(other, F_OK), 0);
-    assert_int_equal(access(short_, F_OK), 0);
+    assert_false(path_exists(tmp));
+    assert_true(path_exists(other));
+    assert_true(path_exists(short_));
     assert_uint_equal(raw_slot_seq(CHAN, 1), seq); /* still unreadable until rewritten */
 
     uint32_t gen;
@@ -506,9 +513,7 @@ static void heartbeat_channel(void **state)
     psmsgr_state_writer *w = NULL;
     assert_rc(open_writer(CHAN, 0, 2, 0, &w), PSMSGR_OK);
     assert_uint_equal(psmsgr_state_writer_capacity(w), 0);
-    struct stat st;
-    assert_int_equal(stat(data_path(CHAN), &st), 0);
-    assert_int_equal(st.st_size, 128 + 2 * 64);
+    assert_int_equal(file_size(data_path(CHAN)), 128 + 2 * 64);
     assert_rc(psmsgr_state_publish(w, "x", 1, NULL), PSMSGR_E_TOOBIG);
     uint32_t gen, first;
     assert_rc(psmsgr_state_publish(w, NULL, 0, &first), PSMSGR_OK);
@@ -653,7 +658,7 @@ static void peek_timestamps(void **state)
  * waiter_start and waiter_join: a failed assertion leaves the test function,
  * and the thread would go on writing to `wt` in its dead stack frame. */
 typedef struct waiter {
-    pthread_t thread;
+    test_thread thread;
     psmsgr_state_reader *r;
     uint32_t last;
     int32_t timeout_ms;
@@ -661,23 +666,22 @@ typedef struct waiter {
     int done; /* atomic */
 } waiter;
 
-static void *waiter_main(void *arg)
+static void waiter_main(void *arg)
 {
     waiter *wt = arg;
     wt->rc = psmsgr_state_wait(wt->r, wt->last, wt->timeout_ms);
     __atomic_store_n(&wt->done, 1, __ATOMIC_RELEASE);
-    return NULL;
 }
 
 static int waiter_start(waiter *wt, psmsgr_state_reader *r, uint32_t last, int32_t timeout_ms)
 {
     *wt = (waiter){ .r = r, .last = last, .timeout_ms = timeout_ms };
-    return pthread_create(&wt->thread, NULL, waiter_main, wt);
+    return thread_start(&wt->thread, waiter_main, wt);
 }
 
 static int waiter_join(waiter *wt)
 {
-    pthread_join(wt->thread, NULL);
+    thread_join(&wt->thread);
     return wt->rc;
 }
 
@@ -747,11 +751,11 @@ static void wait_timeouts(void **state)
 /* Waiters on a file must be woken when it is retired, not left to notice at
  * their next identity check. Checked through the protocol state instead of
  * timing: the old file is RETIRED and its futex word was bumped once. */
-static bool retired_and_notified(int old_fd, uint32_t notify_before)
+static bool retired_and_notified(raw_file old, uint32_t notify_before)
 {
     psmi_header h;
-    return pread(old_fd, &h, sizeof h, 0) == (ssize_t)sizeof h &&
-           (h.state & PSMI_STATE_RETIRED) != 0 && h.notify == notify_before + 1;
+    return raw_io(old, &h, sizeof h, 0, false) == 0 && (h.state & PSMI_STATE_RETIRED) != 0 &&
+           h.notify == notify_before + 1;
 }
 
 static void wait_follows_retire(void **state)
@@ -763,15 +767,15 @@ static void wait_follows_retire(void **state)
     assert_rc(publish_str(w, "a", &gen), PSMSGR_OK);
     assert_rc(psmsgr_state_wait(r, 0, 0), PSMSGR_OK); /* attach */
     psmsgr_state_writer_close(w);
-    int old_fd = open(data_path(CHAN), O_RDONLY | O_CLOEXEC);
-    assert_true(old_fd >= 0);
+    raw_file old = raw_open(data_path(CHAN), false);
+    assert_true(old != RAW_NONE);
 
     waiter wt;
     assert_int_equal(waiter_start(&wt, r, gen, 10000), 0);
     sleep_ms(50); /* likely blocked by now; the test holds either way */
     int rc_open = open_writer(CHAN, 16, 2, PSMSGR_STATE_RECREATE, &w);
-    bool notified = retired_and_notified(old_fd, 1);
-    close(old_fd);
+    bool notified = retired_and_notified(old, 1);
+    raw_close(old);
     sleep_ms(50);
     int early = __atomic_load_n(&wt.done, __ATOMIC_ACQUIRE); /* the retire alone: no return */
     int rc_pub = rc_open == PSMSGR_OK ? publish_str(w, "b", NULL) : rc_open;
@@ -798,16 +802,16 @@ static void wait_follows_unlink(void **state)
     assert_rc(publish_str(w, "a", &gen), PSMSGR_OK); /* a new file's first value */
     assert_rc(psmsgr_state_wait(r, 0, 0), PSMSGR_OK);
     psmsgr_state_writer_close(w);
-    int old_fd = open(data_path(CHAN), O_RDONLY | O_CLOEXEC);
-    assert_true(old_fd >= 0);
+    raw_file old = raw_open(data_path(CHAN), false);
+    assert_true(old != RAW_NONE);
 
     waiter wt;
     assert_int_equal(waiter_start(&wt, r, gen, 10000), 0);
     sleep_ms(50); /* likely blocked by now; the test holds either way */
     int rc_unlink = psmsgr_state_unlink(CHAN, test_dir);
-    bool gone = access(data_path(CHAN), F_OK) != 0 && access(lock_path(CHAN), F_OK) != 0;
-    bool notified = retired_and_notified(old_fd, 1);
-    close(old_fd);
+    bool gone = !path_exists(data_path(CHAN)) && !path_exists(lock_path(CHAN));
+    bool notified = retired_and_notified(old, 1);
+    raw_close(old);
     sleep_ms(50);
     int early = __atomic_load_n(&wt.done, __ATOMIC_ACQUIRE);
     int rc_open = open_writer(CHAN, 8, 2, 0, &w);
@@ -829,7 +833,7 @@ static void wait_follows_unlink(void **state)
     assert_rc(psmsgr_state_unlink(CHAN, test_dir), PSMSGR_OK);
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_NODATA); /* retire check */
     assert_rc(psmsgr_state_unlink(CHAN, test_dir), PSMSGR_E_NODATA);
-    assert_int_not_equal(access(lock_path(CHAN), F_OK), 0);
+    assert_false(path_exists(lock_path(CHAN)));
     psmsgr_state_reader_close(r);
 }
 
@@ -851,6 +855,9 @@ static void wait_not_supported_without_notify(void **state)
     psmsgr_state_reader_close(r);
 }
 
+#ifdef _WIN32
+NOT_HERE(wait_interrupted_by_signal, "no signals on Windows")
+#else
 static void on_signal(int sig)
 {
     (void)sig;
@@ -873,7 +880,7 @@ static void wait_interrupted_by_signal(void **state)
     /* Repeat: a signal that lands before the thread blocks is not an error. */
     for (int i = 0; i < 500 && !__atomic_load_n(&wt.done, __ATOMIC_ACQUIRE); ++i) {
         sleep_ms(10);
-        pthread_kill(wt.thread, SIGUSR1);
+        pthread_kill(wt.thread.t, SIGUSR1);
     }
     int rc_pub = PSMSGR_OK;
     if (!__atomic_load_n(&wt.done, __ATOMIC_ACQUIRE))
@@ -885,6 +892,7 @@ static void wait_interrupted_by_signal(void **state)
     psmsgr_state_writer_close(w);
     psmsgr_state_reader_close(r);
 }
+#endif
 
 /* ---- orphaned files ---------------------------------------------------------------- */
 
@@ -902,7 +910,7 @@ static void orphaned_file(void **state)
     psmsgr_state_writer_close(w);
 
     /* Deleted behind the library's back (rm, systemd RemoveIPC). */
-    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
     assert_rc(publish_str(w, "new", NULL), PSMSGR_OK);
     assert_rc(publish_str(w, "newer", &gen), PSMSGR_OK);
@@ -921,7 +929,7 @@ static void orphaned_file(void **state)
     psmsgr_state_writer_close(w);
 
     /* wait notices within its one-second identity check. */
-    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
     assert_int_equal(psmsgr_state_writer_alive(r), 0); /* path gone: unattached */
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_NODATA);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
@@ -930,7 +938,7 @@ static void orphaned_file(void **state)
     assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
     assert_string_equal(buf, "two");
     psmsgr_state_writer_close(w);
-    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
     assert_rc(publish_str(w, "three", NULL), PSMSGR_OK);
     assert_rc(psmsgr_state_wait(r, gen, 5000), PSMSGR_OK); /* at its 1 s identity check */
@@ -940,7 +948,7 @@ static void orphaned_file(void **state)
 
     /* So does a shorter wait: a sleep that times out checks too. */
     gen = info.generation;
-    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
     assert_rc(publish_str(w, "four", NULL), PSMSGR_OK);
     assert_rc(psmsgr_state_wait(r, gen, 100), PSMSGR_OK);
@@ -950,26 +958,26 @@ static void orphaned_file(void **state)
 
     /* And a caller that only polls, never sleeping: once per second. */
     gen = info.generation;
-    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
     assert_rc(publish_str(w, "five", NULL), PSMSGR_OK);
     uint64_t t0 = psmsgr_now_ns();
     int rc;
     while ((rc = psmsgr_state_wait(r, gen, 0)) == PSMSGR_E_TIMEOUT &&
            psmsgr_now_ns() - t0 < UINT64_C(3000000000))
-        (void)usleep(10000);
+        sleep_ms(10);
     assert_rc(rc, PSMSGR_OK);
     assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
     assert_string_equal(buf, "five");
     psmsgr_state_writer_close(w);
 
     /* Even one that asks for any value (0), which the old file still has. */
-    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
     assert_rc(publish_str(w, "six", NULL), PSMSGR_OK);
     t0 = psmsgr_now_ns();
     do {
-        (void)usleep(10000);
+        sleep_ms(10);
         assert_rc(psmsgr_state_wait(r, 0, 0), PSMSGR_OK);
         assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
     } while (strcmp(buf, "six") != 0 && psmsgr_now_ns() - t0 < UINT64_C(3000000000));
@@ -999,12 +1007,12 @@ static void minor_version_recreates(void **state)
     assert_true(info.flags & PSMSGR_INFO_ATTACHED);
 
     /* The upgrade is automatic, a geometry change still needs RECREATE. */
-    ino_t ino = inode_of(data_path(CHAN));
+    uint64_t ino = file_id(data_path(CHAN));
     assert_rc(open_writer(CHAN, 16, 2, 0, &w), PSMSGR_E_MISMATCH);
     assert_rc(open_writer(CHAN, 8, 3, 0, &w), PSMSGR_E_MISMATCH);
-    assert_uint_equal(inode_of(data_path(CHAN)), ino);
+    assert_uint_equal(file_id(data_path(CHAN)), ino);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK); /* no RECREATE needed */
-    assert_uint_not_equal(inode_of(data_path(CHAN)), ino);
+    assert_uint_not_equal(file_id(data_path(CHAN)), ino);
     psmi_header h;
     assert_int_equal(raw_header(CHAN, &h), 0);
     assert_uint_equal(h.version_minor, 0);
@@ -1018,9 +1026,9 @@ static void minor_version_recreates(void **state)
 
     /* With RECREATE, both at once. */
     assert_int_equal(raw_write(data_path(CHAN), &minor, sizeof minor, 6), 0);
-    ino = inode_of(data_path(CHAN));
+    ino = file_id(data_path(CHAN));
     assert_rc(open_writer(CHAN, 16, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_OK);
-    assert_uint_not_equal(inode_of(data_path(CHAN)), ino);
+    assert_uint_not_equal(file_id(data_path(CHAN)), ino);
     assert_uint_equal(psmsgr_state_writer_capacity(w), 16);
     assert_int_equal(raw_header(CHAN, &h), 0);
     assert_uint_equal(h.version_minor, 0);
@@ -1028,31 +1036,18 @@ static void minor_version_recreates(void **state)
     psmsgr_state_reader_close(r);
 }
 
-/* Replaces `path` with a new file (never truncates in place: that raises
- * SIGBUS in readers still mapping the old one). */
-static void write_file(const char *path, const void *data, size_t n)
-{
-    char tmp[700];
-    snprintf(tmp, sizeof tmp, "%s.new", path);
-    int fd = open(tmp, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0644);
-    if (fd < 0 || (n != 0 && write(fd, data, n) != (ssize_t)n) || rename(tmp, path) != 0)
-        fprintf(stderr, "write_file %s: %s\n", path, strerror(errno));
-    if (fd >= 0)
-        close(fd);
-}
-
 static void invalid_file_needs_recreate(void **state)
 {
     unsigned char junk[300];
     memset(junk, 0x5A, sizeof junk);
-    write_file(data_path(CHAN), junk, sizeof junk);
+    assert_int_equal(write_file(data_path(CHAN), junk, sizeof junk), 0);
 
     psmsgr_state_reader *r = open_reader(CHAN);
     psmsgr_state_info info;
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_FORMAT);
     psmsgr_state_writer *w = NULL;
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_E_FORMAT);
-    assert_int_equal(access(lock_path(CHAN), F_OK), 0); /* lock file stays; it is harmless */
+    assert_true(path_exists(lock_path(CHAN))); /* lock file stays; it is harmless */
     assert_rc(psmsgr_state_wait(r, 0, 0), PSMSGR_E_FORMAT);
 
     assert_rc(open_writer(CHAN, 8, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_OK);
@@ -1064,7 +1059,7 @@ static void invalid_file_needs_recreate(void **state)
     psmsgr_state_writer_close(w);
 
     /* An empty file and a corrupt `latest` are invalid too. */
-    write_file(data_path(CHAN), NULL, 0);
+    assert_int_equal(write_file(data_path(CHAN), NULL, 0), 0);
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_E_FORMAT);
     assert_rc(open_writer(CHAN, 8, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_OK);
     psmsgr_state_writer_close(w);
@@ -1092,9 +1087,9 @@ static void retired_file_is_replaced(void **state)
     psmsgr_state_reader *r = open_reader(CHAN);
     psmsgr_state_info info;
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_NODATA); /* counts as absent */
-    ino_t ino = inode_of(data_path(CHAN));
+    uint64_t ino = file_id(data_path(CHAN));
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
-    assert_uint_not_equal(inode_of(data_path(CHAN)), ino);
+    assert_uint_not_equal(file_id(data_path(CHAN)), ino);
     assert_rc(psmsgr_state_publish(w, NULL, 0, &gen), PSMSGR_OK);
     assert_uint_equal(gen, gen_after(old_gen, 1));
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_OK);
@@ -1144,9 +1139,12 @@ static void symlinks_are_rejected(void **state)
 {
     char target[600];
     snprintf(target, sizeof target, "%s/target", test_dir);
-    write_file(target, "x", 1);
+    assert_int_equal(write_file(target, "x", 1), 0);
 
-    assert_int_equal(symlink(target, data_path(CHAN)), 0);
+    if (make_symlink(target, data_path(CHAN)) != 0) {
+        print_message("cannot create symbolic links here\n");
+        skip();
+    }
     psmsgr_state_writer *w = NULL;
     errno = 0;
     assert_rc(open_writer(CHAN, 8, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_E_SYS);
@@ -1157,17 +1155,17 @@ static void symlinks_are_rejected(void **state)
     assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_SYS);
     assert_int_equal(errno, ELOOP);
     psmsgr_state_reader_close(r);
-    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_int_equal(remove_file(data_path(CHAN)), 0);
 
-    assert_int_equal(unlink(lock_path(CHAN)), 0);
-    assert_int_equal(symlink(target, lock_path(CHAN)), 0);
+    assert_int_equal(remove_file(lock_path(CHAN)), 0);
+    assert_int_equal(make_symlink(target, lock_path(CHAN)), 0);
     errno = 0;
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_E_SYS);
     assert_int_equal(errno, ELOOP);
     errno = 0;
     assert_rc(psmsgr_state_unlink(CHAN, test_dir), PSMSGR_E_SYS);
     assert_int_equal(errno, ELOOP);
-    assert_int_not_equal(access(data_path(CHAN), F_OK), 0);
+    assert_false(path_exists(data_path(CHAN)));
 }
 
 static void missing_dir(void **state)
@@ -1292,7 +1290,7 @@ static void fuzz_header(void **state)
             break;
         }
         }
-        write_file(data_path(CHAN), file, len);
+        assert_int_equal(write_file(data_path(CHAN), file, len), 0);
         int expect = expected_result(file, len);
         formats += expect == PSMSGR_E_FORMAT;
 
@@ -1327,6 +1325,11 @@ static void fuzz_header(void **state)
     assert_true(formats > 300); /* the fuzzing mostly produced invalid files */
 }
 
+#ifdef _WIN32
+NOT_HERE(enospc_on_full_tmpfs, "no tmpfs to fill on Windows")
+NOT_HERE(recreate_with_two_fds, "no descriptor limit to lower on Windows")
+NOT_HERE(unlink_keeps_unretirable, "no RLIMIT_AS on Windows")
+#else
 /* ---- ENOSPC ------------------------------------------------------------------------- */
 
 static int write_proc(const char *path, const char *text)
@@ -1494,9 +1497,16 @@ static void enospc_on_full_tmpfs(void **state)
     }
     assert_int_equal(WEXITSTATUS(status), 0);
 }
+#endif
 
-int main(void)
+int main(int argc, char **argv)
 {
+    static const child_entry children[] = {
+        CHILD_ENTRY(child_open_writer),
+        CHILD_ENTRY(child_crash_mid_publish),
+    };
+    child_dispatch(argc, argv, children, sizeof children / sizeof *children);
+
     const struct CMUnitTest tests[] = {
         /* Processes first: fork()ing is simplest while single-threaded. */
         TEST(second_writer_other_process),

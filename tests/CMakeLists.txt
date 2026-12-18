@@ -1,29 +1,56 @@
 # SPDX-License-Identifier: Apache-2.0
 
+# Tests run where the binaries run: a Windows build registers them only on a
+# Windows host (win-dev, win-release); the mingw-x64 cross build only builds
+# them.
+if(WIN32 AND NOT CMAKE_HOST_WIN32)
+    set(_psmsgr_run_tests OFF)
+else()
+    set(_psmsgr_run_tests ON)
+endif()
+
 if(WIN32)
-    # The DLL as shipped: the PE ABI check, and the module-definition file it
-    # was linked with. The C tests are not ported to Windows yet.
+    # The DLL as shipped: the PE ABI check (not of a sanitized build, which
+    # imports the sanitizer runtime), and the module-definition file it was
+    # linked with.
     find_program(PSMSGR_READOBJ llvm-readobj REQUIRED)
-    add_test(NAME pe_check
-        COMMAND ${CMAKE_COMMAND}
-            -DLIB=$<TARGET_FILE:psmsgr>
-            -DMAP=${PROJECT_SOURCE_DIR}/src/libpsmsgr.map
-            -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
-            -DVERSION=${PROJECT_VERSION}
-            -DREADOBJ=${PSMSGR_READOBJ}
-            -P ${PROJECT_SOURCE_DIR}/cmake/CheckAbiPe.cmake)
+    if(NOT PSMSGR_SANITIZE)
+        add_test(NAME pe_check
+            COMMAND ${CMAKE_COMMAND}
+                -DLIB=$<TARGET_FILE:psmsgr>
+                -DMAP=${PROJECT_SOURCE_DIR}/src/libpsmsgr.map
+                -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
+                -DVERSION=${PROJECT_VERSION}
+                -DREADOBJ=${PSMSGR_READOBJ}
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckAbiPe.cmake)
+        set_tests_properties(pe_check PROPERTIES LABELS abi)
+    endif()
     add_test(NAME def_check
         COMMAND ${CMAKE_COMMAND}
             -DDEF=${PSMSGR_DEF}
             -DMAP=${PROJECT_SOURCE_DIR}/src/libpsmsgr.map
             -DVERSION=${PROJECT_VERSION}
             -P ${PROJECT_SOURCE_DIR}/cmake/CheckDef.cmake)
-    set_tests_properties(pe_check def_check PROPERTIES LABELS abi)
-    return()
+    set_tests_properties(def_check PROPERTIES LABELS abi)
+else()
+    find_package(Threads REQUIRED)
 endif()
 
-find_package(Threads REQUIRED)
 find_package(cmocka 2.0 CONFIG)
+if(NOT cmocka_FOUND AND CMAKE_HOST_WIN32)
+    # A Windows host has no cmocka package: the release the build container
+    # uses, checked against its SHA-256, built static.
+    include(FetchContent)
+    FetchContent_Declare(cmocka
+        URL https://cmocka.org/files/2.0/cmocka-2.0.2.tar.xz
+        URL_HASH SHA256=39f92f366bdf3f1a02af4da75b4a5c52df6c9f7e736c7d65de13283f9f0ef416
+        DOWNLOAD_EXTRACT_TIMESTAMP ON)
+    set(BUILD_SHARED_LIBS OFF)
+    set(WITH_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(UNIT_TESTING OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(cmocka)
+    set(cmocka_FOUND ON)
+endif()
 if(NOT cmocka_FOUND)
     message(FATAL_ERROR "The tests need cmocka >= 2.0 (the build container has it). "
                         "Configure with -DPSMSGR_BUILD_TESTS=OFF to build without them.")
@@ -34,6 +61,17 @@ endif()
 set(_psmsgr_test_env "")
 if(PSMSGR_SANITIZE MATCHES "address")
     list(APPEND _psmsgr_test_env "ASAN_OPTIONS=allow_user_segv_handler=0")
+endif()
+# On Windows a test finds psmsgr-1.dll, and the sanitizer runtime of a
+# sanitized build, through PATH.
+set(_psmsgr_test_path "")
+if(WIN32)
+    list(APPEND _psmsgr_test_path "PATH=path_list_prepend:$<TARGET_FILE_DIR:psmsgr>")
+    if(PSMSGR_SANITIZE)
+        get_filename_component(_psmsgr_cc_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+        list(APPEND _psmsgr_test_path
+             "PATH=path_list_prepend:${_psmsgr_cc_dir}/../x86_64-w64-mingw32/bin")
+    endif()
 endif()
 
 # cmocka test functions take a `void **state` most of them ignore. Linked
@@ -56,15 +94,23 @@ function(psmsgr_add_test name source)
     else()
         target_link_libraries(${name} PRIVATE psmsgr)
     endif()
-    target_link_libraries(${name} PRIVATE psmsgr_flags psmsgr_test_flags
-                          cmocka::cmocka Threads::Threads)
+    target_link_libraries(${name} PRIVATE psmsgr_flags psmsgr_test_flags cmocka::cmocka)
+    if(NOT WIN32)
+        target_link_libraries(${name} PRIVATE Threads::Threads)
+    endif()
     # layout.h: tests inspect and corrupt channel files from the outside.
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_compile_definitions(${name} PRIVATE _GNU_SOURCE)
+    target_compile_definitions(${name} PRIVATE ${_psmsgr_os_defs})
+    if(NOT _psmsgr_run_tests)
+        return()
+    endif()
     add_test(NAME ${name} COMMAND ${name} ${ARG_ARGS})
     set_tests_properties(${name} PROPERTIES LABELS ${ARG_LABEL} TIMEOUT 300)
     if(_psmsgr_test_env)
         set_tests_properties(${name} PROPERTIES ENVIRONMENT "${_psmsgr_test_env}")
+    endif()
+    if(_psmsgr_test_path)
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT_MODIFICATION "${_psmsgr_test_path}")
     endif()
 endfunction()
 
@@ -72,6 +118,32 @@ psmsgr_add_test(test_common test_common.c)
 psmsgr_add_test(test_headers test_headers.c)
 psmsgr_add_test(test_state test_state.c)
 psmsgr_add_test(test_state_hooks test_state_hooks.c STATIC)
+
+include(CheckLanguage)
+check_language(CXX)
+if(CMAKE_CXX_COMPILER)
+    enable_language(CXX)
+    add_executable(test_headers_cxx test_headers_cxx.cpp)
+    target_link_libraries(test_headers_cxx PRIVATE psmsgr)
+    target_compile_options(test_headers_cxx PRIVATE -Wall -Wextra -Wpedantic
+                           $<$<BOOL:${PSMSGR_WERROR}>:-Werror>)
+    if(_psmsgr_run_tests)
+        add_test(NAME test_headers_cxx COMMAND test_headers_cxx)
+        set_tests_properties(test_headers_cxx PROPERTIES LABELS unit)
+        if(_psmsgr_test_path)
+            set_tests_properties(test_headers_cxx PROPERTIES
+                ENVIRONMENT_MODIFICATION "${_psmsgr_test_path}")
+        endif()
+    endif()
+endif()
+
+# Not on Windows yet (spec/build-and-test.md, Windows): the waitset, which
+# Windows does not have, the torture test, psmsgr-dump and the binding
+# helpers.
+if(WIN32)
+    return()
+endif()
+
 psmsgr_add_test(test_waitset test_waitset.c)
 # Seqlock torture: select with ctest -L torture, skip with -LE torture.
 psmsgr_add_test(test_torture test_torture.c STATIC LABEL torture)
@@ -85,18 +157,6 @@ endif()
 # The C side of the binding tests: struct layouts and an interop writer.
 add_executable(interop_helper interop_helper.c)
 target_link_libraries(interop_helper PRIVATE psmsgr psmsgr_flags)
-
-include(CheckLanguage)
-check_language(CXX)
-if(CMAKE_CXX_COMPILER)
-    enable_language(CXX)
-    add_executable(test_headers_cxx test_headers_cxx.cpp)
-    target_link_libraries(test_headers_cxx PRIVATE psmsgr)
-    target_compile_options(test_headers_cxx PRIVATE -Wall -Wextra -Wpedantic
-                           $<$<BOOL:${PSMSGR_WERROR}>:-Werror>)
-    add_test(NAME test_headers_cxx COMMAND test_headers_cxx)
-    set_tests_properties(test_headers_cxx PROPERTIES LABELS unit)
-endif()
 
 add_test(NAME abi_check
     COMMAND ${CMAKE_COMMAND}

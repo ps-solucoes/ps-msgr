@@ -72,9 +72,10 @@ target_compile_options(psmsgr_flags INTERFACE
     $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3>)
 if(WIN32)
     # ASLR, high-entropy ASLR and DEP are lld's defaults; Control Flow Guard
-    # is not.
+    # is not. All code is instrumented, and the DLL links with the check on
+    # (below). Test programs do not: cmocka longjmps to setjmp sites built
+    # without CFG, which a CFG image refuses (fail-fast).
     target_compile_options(psmsgr_flags INTERFACE -mguard=cf)
-    target_link_options(psmsgr_flags INTERFACE -mguard=cf)
 else()
     check_c_compiler_flag(-fstack-clash-protection PSMSGR_HAVE_STACK_CLASH_PROTECTION)
     if(PSMSGR_HAVE_STACK_CLASH_PROTECTION)
@@ -169,6 +170,7 @@ if(WIN32)
     add_dependencies(psmsgr psmsgr_realtime_lib)
     add_dependencies(psmsgr_static psmsgr_realtime_lib)
     target_link_libraries(psmsgr PRIVATE "${_psmsgr_realtime}" bcrypt ntdll)
+    target_link_options(psmsgr PRIVATE -mguard=cf)
     # The merge runs when the archive is rebuilt; this makes a new import
     # archive rebuild it.
     set_source_files_properties(src/os_win32.c PROPERTIES OBJECT_DEPENDS "${_psmsgr_realtime}")

@@ -595,7 +595,10 @@ used.
   every preset. The ELF-only flags (`-fPIC`, `-fvisibility=hidden`, the
   version script, `relro`) don't apply; exports come from the module-definition
   file (c-api.md). The DLL is built with ASLR, DEP and high-entropy ASLR
-  (lld's defaults) and Control Flow Guard (`-mguard=cf`).
+  (lld's defaults) and Control Flow Guard (`-mguard=cf`). All code is
+  compiled for CFG, but only the DLL links with it on: the test programs
+  do not, since cmocka's `longjmp` to a `setjmp` site built without CFG is
+  a fail-fast in a CFG image.
 - **PE ABI check** (`cmake/CheckAbiPe.cmake`): with `llvm-readobj
   --coff-exports --coff-imports`, CI fails unless the DLL is
   `psmsgr-<major>.dll`, it exports exactly the symbols of
@@ -616,8 +619,18 @@ used.
     `PR_SET_PDEATHSIG`.
   - Channel directories are under `%TEMP%`.
   - Skipped on Windows, each with its reason: `INTR` (no signals), the
-    tmpfs `ENOSPC` test, and the symlink tests where the account cannot
-    create symbolic links.
+    tmpfs `ENOSPC` test, the recreate with two free descriptors (no
+    descriptor limit to lower), the unlink out of address space (no
+    `RLIMIT_AS`), and the
+    symlink tests where the account cannot create symbolic links.
+  - The files are read and written through views, as the library does
+    (a view is not guaranteed coherent with `ReadFile`/`WriteFile`), and
+    deleted with POSIX semantics, so the name goes at once as with
+    `unlink`. A killed child's byte locks are released by the system at a
+    time of its own after the process exits (`LockFileEx`), so killing one
+    also waits, up to 5 s, until the channel's writer lock is free.
+  - The PE ABI check does not run in `win-dev`: a sanitized DLL imports
+    the sanitizer runtime.
   - Windows only:
     - `RECREATE` and `unlink` while another process maps the channel, and
       an open racing an `unlink` that is held between setting the deletion
