@@ -6,6 +6,7 @@
  * stored both in errno and with SetLastError (c-api.md). Every error is
  * captured right after the call that failed, before any cleanup.
  */
+#include "internal.h"
 #include "os.h"
 
 #include <psmsgr/psmsgr.h>
@@ -440,6 +441,8 @@ void psmi_unmap(void *addr, size_t size)
     errno = en;
 }
 
+void (*psmi_test_delete_set)(void);
+
 /* POSIX delete (§9.3): the name goes when h closes. */
 static BOOL set_delete(HANDLE h)
 {
@@ -460,6 +463,8 @@ int psmi_unlink(const wchar_t *path)
         CloseHandle(h);
         return fail(e);
     }
+    if (psmi_test_delete_set != NULL)
+        psmi_test_delete_set();
     CloseHandle(h); /* removes the name */
     return PSMSGR_OK;
 }

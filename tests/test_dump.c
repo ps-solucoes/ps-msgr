@@ -28,7 +28,8 @@ typedef struct proc {
     char out[65536];
 } proc;
 
-static proc run; /* static: too large for the stack under the sanitizers */
+static proc run;    /* static: too large for the stack under the sanitizers */
+static bool no_dir; /* leave --dir out: the tool takes PSMSGR_DIR */
 
 /* The tool's argv: the command from CTest, the test's --dir and `ap`. */
 static int tool_args(const char **argv, va_list ap)
@@ -36,8 +37,10 @@ static int tool_args(const char **argv, va_list ap)
     int n = 0;
     for (int i = 0; i < tool_argc; ++i)
         argv[n++] = tool_argv[i];
-    argv[n++] = "--dir";
-    argv[n++] = test_dir;
+    if (!no_dir) {
+        argv[n++] = "--dir";
+        argv[n++] = test_dir;
+    }
     for (const char *a; (a = va_arg(ap, const char *)) != NULL && n < 31;)
         argv[n++] = a;
     argv[n] = NULL;
@@ -581,6 +584,32 @@ static void dir_is_resolved_like_the_library(void **state)
     psmsgr_state_writer_close(w);
 }
 
+/* PSMSGR_DIR is read as UTF-16, as the library reads it (state-channel.md
+ * §9.1): a directory outside the ANSI code page names the same file as
+ * --dir. */
+static void env_dir_outside_the_code_page(void **state)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s\\%s", test_dir, NON_ASCII_NAME);
+    assert_int_equal(make_dir(dir), 0);
+    psmsgr_state_writer *w = NULL;
+    psmsgr_state_options o = make_opts(64, 2, 0);
+    o.dir = dir;
+    assert_rc(psmsgr_state_writer_open(CHAN, &o, &w), PSMSGR_OK);
+
+    assert_int_equal(dump("--dir", dir, CHAN), 0);
+    assert_output("capacity      64\n");
+    set_env("PSMSGR_DIR", dir);
+    no_dir = true;
+    int rc = dump(CHAN);
+    no_dir = false;
+    unset_env("PSMSGR_DIR");
+    assert_int_equal(rc, 0);
+    assert_output("capacity      64\n");
+    assert_output(NON_ASCII_NAME); /* the path shown, as UTF-8 */
+    psmsgr_state_writer_close(w);
+}
+
 /* The arguments as UTF-8: the C runtime passes main() the ANSI code page's. */
 static char **utf8_argv(int *argc)
 {
@@ -631,6 +660,7 @@ int main(int argc, char **argv)
         TEST(watch_polls_without_notify),
 #ifdef _WIN32
         TEST(dir_is_resolved_like_the_library),
+        TEST(env_dir_outside_the_code_page),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
