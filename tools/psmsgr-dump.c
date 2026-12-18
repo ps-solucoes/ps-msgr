@@ -89,10 +89,19 @@ __attribute__((format(printf, 2, 0))) static void vout(FILE *f, const char *fmt,
             (void)vsnprintf(s, (size_t)n + 1, fmt, again);
         va_end(again);
         int wn = s != NULL && n > 0 ? MultiByteToWideChar(CP_UTF8, 0, s, n, NULL, 0) : 0;
-        wchar_t *w = wn > 0 ? malloc((size_t)wn * sizeof *w) : NULL;
-        DWORD written;
-        if (w != NULL && MultiByteToWideChar(CP_UTF8, 0, s, n, w, wn) == wn)
-            (void)WriteConsoleW(h, w, (DWORD)wn, &written, NULL);
+        /* Room to write each LF as CRLF: a console may have been set (by
+         * another program) to not return the carriage on LF. */
+        wchar_t *w = wn > 0 ? malloc(2 * (size_t)wn * sizeof *w) : NULL;
+        if (w != NULL && MultiByteToWideChar(CP_UTF8, 0, s, n, w + wn, wn) == wn) {
+            size_t len = 0;
+            for (int i = 0; i < wn; ++i) {
+                if (w[wn + i] == L'\n' && (len == 0 || w[len - 1] != L'\r'))
+                    w[len++] = L'\r';
+                w[len++] = w[wn + i];
+            }
+            DWORD written;
+            (void)WriteConsoleW(h, w, (DWORD)len, &written, NULL);
+        }
         free(w);
         if (s != small)
             free(s);
@@ -613,19 +622,23 @@ static bool watch_setup(void)
     return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) != 0;
 }
 
-/* Clears the console with its own functions, not escape sequences, which
- * would need its mode changed. */
+/* Clears the visible window, not the scrollback, and homes the cursor in
+ * it, as ESC[H ESC[2J does; with the console's own functions, since escape
+ * sequences would need its mode changed. */
 static void clear_screen(void)
 {
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO info;
     if (!GetConsoleScreenBufferInfo(h, &info))
         return;
-    DWORD cells = (DWORD)info.dwSize.X * (DWORD)info.dwSize.Y, done;
-    COORD home = { 0, 0 };
-    (void)FillConsoleOutputCharacterW(h, L' ', cells, home, &done);
-    (void)FillConsoleOutputAttribute(h, info.wAttributes, cells, home, &done);
-    (void)SetConsoleCursorPosition(h, home);
+    SMALL_RECT win = info.srWindow;
+    DWORD width = (DWORD)(win.Right - win.Left + 1), done;
+    for (SHORT y = win.Top; y <= win.Bottom; ++y) {
+        COORD at = { win.Left, y };
+        (void)FillConsoleOutputCharacterW(h, L' ', width, at, &done);
+        (void)FillConsoleOutputAttribute(h, info.wAttributes, width, at, &done);
+    }
+    (void)SetConsoleCursorPosition(h, (COORD){ win.Left, win.Top });
 }
 #else
 static void sleep_ms(unsigned ms)
