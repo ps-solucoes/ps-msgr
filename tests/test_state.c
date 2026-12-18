@@ -840,7 +840,7 @@ static void wait_follows_unlink(void **state)
 }
 
 /* Two publishes during one wait: it is woken, and the latest value is read. */
-static void wait_returns_once_for_two_publishes(void **state)
+static void wait_wakes_on_two_publishes(void **state)
 {
     psmsgr_state_writer *w = NULL;
     assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
@@ -1895,7 +1895,7 @@ int main(int argc, char **argv)
         TEST(wait_timeouts),
         TEST(wait_follows_retire),
         TEST(wait_follows_unlink),
-        TEST(wait_returns_once_for_two_publishes),
+        TEST(wait_wakes_on_two_publishes),
         TEST(wait_follows_recreate_into_no_notify),
         TEST(wait_not_supported_without_notify),
         TEST(wait_interrupted_by_signal),
