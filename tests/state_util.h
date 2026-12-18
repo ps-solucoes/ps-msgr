@@ -752,6 +752,9 @@ static inline void child_dispatch(int argc, char **argv, const child_entry *entr
             int rc = entries[i].fn();
             if (!child_send(&rc, sizeof rc))
                 ExitProcess(3);
+            /* Nothing follows the result: a parent that expected more sees
+             * the end of the pipe, not a child that never writes. */
+            CloseHandle(child_out);
             for (;;)
                 Sleep(INFINITE);
         }

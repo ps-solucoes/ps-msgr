@@ -398,10 +398,13 @@ its own mapping of the file.
 - Reader processes are forked while the test program is single-threaded,
   with `PR_SET_PDEATHSIG`, and report their counts through a pipe. On
   Windows a reader process is the test program in child mode, in the job
-  that kills it with the test program (*Windows*); it gets the run's
-  slots, capacity and deadline from the environment (the deadline is on
-  the system-wide clock of `psmsgr_now_ns`) and reports its counts through
-  the pipe of its result.
+  that kills it with the test program (*Windows*). It gets the run's
+  slots, capacity and duration from the environment, says when it is
+  ready, and reports its counts through the pipe of its result. The
+  deadline is set once every reader process is ready, and they start on an
+  event, so that starting a process does not eat into a short run. A
+  reader process that fails without reporting is a failure, not a hang:
+  a child's pipe closes after its result.
 - `PSMSGR_TORTURE_SECONDS` sets the duration per variant (default 1;
   fractions allowed). `docker/run.sh` passes it through. CTest's 300 s
   timeout still applies, so for long runs, run the binary directly. On the
