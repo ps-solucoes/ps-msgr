@@ -72,15 +72,61 @@ typedef struct options {
 
 static volatile sig_atomic_t stop;
 
+/* Output, in UTF-8. On Windows a console is written in UTF-16, so the text
+ * shows whatever its code page, which is left as it is: the console may be
+ * shared with other programs. */
+__attribute__((format(printf, 2, 0))) static void vout(FILE *f, const char *fmt, va_list ap)
+{
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(f == stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+    DWORD mode;
+    if (GetConsoleMode(h, &mode)) {
+        char small[1024], *s = small;
+        va_list again;
+        va_copy(again, ap);
+        int n = vsnprintf(small, sizeof small, fmt, ap);
+        if (n >= (int)sizeof small && (s = malloc((size_t)n + 1)) != NULL)
+            (void)vsnprintf(s, (size_t)n + 1, fmt, again);
+        va_end(again);
+        int wn = s != NULL && n > 0 ? MultiByteToWideChar(CP_UTF8, 0, s, n, NULL, 0) : 0;
+        wchar_t *w = wn > 0 ? malloc((size_t)wn * sizeof *w) : NULL;
+        DWORD written;
+        if (w != NULL && MultiByteToWideChar(CP_UTF8, 0, s, n, w, wn) == wn)
+            (void)WriteConsoleW(h, w, (DWORD)wn, &written, NULL);
+        free(w);
+        if (s != small)
+            free(s);
+        return;
+    }
+#endif
+    (void)vfprintf(f, fmt, ap);
+}
+
+__attribute__((format(printf, 1, 2))) static void out(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vout(stdout, fmt, ap);
+    va_end(ap);
+}
+
+__attribute__((format(printf, 1, 2))) static void err_out(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vout(stderr, fmt, ap);
+    va_end(ap);
+}
+
 __attribute__((format(printf, 1, 2))) static void error(const char *fmt, ...)
 {
     fflush(stdout);
-    fputs("psmsgr-dump: ", stderr);
+    err_out("psmsgr-dump: ");
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vout(stderr, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    err_out("\n");
 }
 
 #ifndef _WIN32
@@ -143,21 +189,21 @@ static void hexdump(const unsigned char *p, uint32_t len)
 {
     for (uint32_t off = 0; off < len; off += 16) {
         uint32_t row = len - off < 16 ? len - off : 16;
-        printf("  %08" PRIx32 " ", off);
+        out("  %08" PRIx32 " ", off);
         for (uint32_t i = 0; i < 16; ++i) {
             if (i == 8)
-                putchar(' ');
+                out(" ");
             if (i < row)
-                printf(" %02x", p[off + i]);
+                out(" %02x", p[off + i]);
             else
-                fputs("   ", stdout);
+                out("   ");
         }
-        fputs("  |", stdout);
+        out("  |");
         for (uint32_t i = 0; i < row; ++i) {
             unsigned char c = p[off + i];
-            putchar(c >= 0x20 && c < 0x7f ? c : '.');
+            out("%c", c >= 0x20 && c < 0x7f ? c : '.');
         }
-        puts("|");
+        out("|\n");
     }
 }
 
@@ -196,52 +242,52 @@ static void print_header(const psmi_header *h)
     char created[96];
     fmt_realtime(created, sizeof created, h->created_realtime_ns);
 
-    printf("magic         0x%08" PRIx32 " \"%s\"\n", h->magic, magic);
-    printf("version       %u.%u\n", (unsigned)h->version_major, (unsigned)h->version_minor);
-    printf("header_size   %" PRIu32 "\n", h->header_size);
-    printf("slot_header   %" PRIu32 "\n", h->slot_header_size);
-    printf("slots         %" PRIu32 " x %" PRIu32 " B stride\n", h->slot_count, h->slot_stride);
-    printf("capacity      %" PRIu32 "\n", h->capacity);
-    printf("payload_type  0x%08" PRIx32 " (%" PRIu32 ")\n", h->payload_type, h->payload_type);
-    printf("config_flags  0x%08" PRIx32 "%s\n", h->config_flags,
-           (h->config_flags & PSMI_CONFIG_NO_NOTIFY) ? " NO_NOTIFY" : "");
-    printf("state         0x%08" PRIx32 "%s\n", h->state,
-           (h->state & PSMI_STATE_RETIRED) ? " RETIRED" : "");
-    printf("writer_pid    %" PRIu32 "\n", h->writer_pid);
-    printf("created       %s\n", created);
+    out("magic         0x%08" PRIx32 " \"%s\"\n", h->magic, magic);
+    out("version       %u.%u\n", (unsigned)h->version_major, (unsigned)h->version_minor);
+    out("header_size   %" PRIu32 "\n", h->header_size);
+    out("slot_header   %" PRIu32 "\n", h->slot_header_size);
+    out("slots         %" PRIu32 " x %" PRIu32 " B stride\n", h->slot_count, h->slot_stride);
+    out("capacity      %" PRIu32 "\n", h->capacity);
+    out("payload_type  0x%08" PRIx32 " (%" PRIu32 ")\n", h->payload_type, h->payload_type);
+    out("config_flags  0x%08" PRIx32 "%s\n", h->config_flags,
+        (h->config_flags & PSMI_CONFIG_NO_NOTIFY) ? " NO_NOTIFY" : "");
+    out("state         0x%08" PRIx32 "%s\n", h->state,
+        (h->state & PSMI_STATE_RETIRED) ? " RETIRED" : "");
+    out("writer_pid    %" PRIu32 "\n", h->writer_pid);
+    out("created       %s\n", created);
 }
 
 /* Returns false if readers get FORMAT from this `latest`. */
 static bool print_latest(uint32_t latest, const psmi_slot *slots, const psmi_header *h)
 {
     if (latest == PSMI_LATEST_NONE) {
-        puts("latest        none (nothing published)");
+        out("latest        none (nothing published)\n");
         return true;
     }
     uint32_t i = psmi_latest_slot(latest);
     uint32_t tag = (latest >> 4) & PSMI_LATEST_TAG_MASK;
-    printf("latest        0x%08" PRIx32 ": slot %" PRIu32 ", tag %" PRIu32, latest, i, tag);
+    out("latest        0x%08" PRIx32 ": slot %" PRIu32 ", tag %" PRIu32, latest, i, tag);
     if (!psmi_latest_valid(latest, h->slot_count)) {
-        puts("  INVALID: readers get FORMAT");
+        out("  INVALID: readers get FORMAT\n");
         return false;
     }
     bool ok = true;
     uint32_t seq = slots[i].seq;
     if ((seq & 1u) != 0 || psmi_latest(i, seq) != latest) {
-        printf("  STALE: slot seq %" PRIu32 " (tag %" PRIu32 "); readers get BUSY", seq,
-               (seq >> 1) & PSMI_LATEST_TAG_MASK);
+        out("  STALE: slot seq %" PRIu32 " (tag %" PRIu32 "); readers get BUSY", seq,
+            (seq >> 1) & PSMI_LATEST_TAG_MASK);
     } else if (slots[i].length > h->capacity) {
-        fputs("  INVALID: length > capacity; readers get FORMAT", stdout);
+        out("  INVALID: length > capacity; readers get FORMAT");
         ok = false;
     }
-    putchar('\n');
+    out("\n");
     return ok;
 }
 
 static void print_slots(const psmi_slot *slots, const psmi_header *h, uint32_t latest)
 {
     uint64_t now = psmsgr_now_ns();
-    puts("slot  seq         generation  length      age");
+    out("slot  seq         generation  length      age\n");
     for (uint32_t i = 0; i < h->slot_count; ++i) {
         const psmi_slot *s = &slots[i];
         char age[32] = "-";
@@ -252,8 +298,8 @@ static void print_slots(const psmi_slot *slots, const psmi_header *h, uint32_t l
                  (s->seq & 1u) ? "  odd: being written, or aborted/crashed" : "",
                  s->length > h->capacity ? "  length > capacity" : "",
                  latest != PSMI_LATEST_NONE && psmi_latest_slot(latest) == i ? "  <- latest" : "");
-        printf("%-4" PRIu32 "  %-10" PRIu32 "  %-10" PRIu32 "  %-10" PRIu32 "  %-*s%s\n", i, s->seq,
-               s->generation, s->length, notes[0] != '\0' ? 10 : 0, age, notes);
+        out("%-4" PRIu32 "  %-10" PRIu32 "  %-10" PRIu32 "  %-10" PRIu32 "  %-*s%s\n", i, s->seq,
+            s->generation, s->length, notes[0] != '\0' ? 10 : 0, age, notes);
     }
 }
 
@@ -428,13 +474,13 @@ static void print_liveness(psmsgr_state_reader *r)
 {
     int alive = psmsgr_state_writer_alive(r);
     if (alive == 1)
-        puts("writer        alive");
+        out("writer        alive\n");
     else if (alive == 0)
-        puts("writer        not running");
+        out("writer        not running\n");
     else if (alive == PSMSGR_E_SYS)
-        printf("writer        unknown: %s\n", strerror(errno));
+        out("writer        unknown: %s\n", strerror(errno));
     else
-        printf("writer        unknown: %s\n", psmsgr_strerror(alive));
+        out("writer        unknown: %s\n", psmsgr_strerror(alive));
 }
 
 static void print_value(psmsgr_state_reader *r)
@@ -442,13 +488,13 @@ static void print_value(psmsgr_state_reader *r)
     psmsgr_state_info info;
     int rc = peek(r, &info);
     if (rc != PSMSGR_OK) {
-        printf("value         %s\n", psmsgr_strerror(rc));
+        out("value         %s\n", psmsgr_strerror(rc));
         return;
     }
     char age[32];
     fmt_age(age, sizeof age, info.timestamp_ns, psmsgr_now_ns());
-    printf("value         generation %" PRIu32 ", length %" PRIu32 ", age %s\n", info.generation,
-           info.length, age);
+    out("value         generation %" PRIu32 ", length %" PRIu32 ", age %s\n", info.generation,
+        info.length, age);
 }
 
 static void print_hex(psmsgr_state_reader *r)
@@ -456,13 +502,13 @@ static void print_hex(psmsgr_state_reader *r)
     psmsgr_state_desc desc;
     int rc = psmsgr_state_describe(r, &desc);
     if (rc != PSMSGR_OK) {
-        printf("payload       %s\n", psmsgr_strerror(rc));
+        out("payload       %s\n", psmsgr_strerror(rc));
         return;
     }
     /* capacity <= 16 MiB; the whole payload is copied so the read is atomic. */
     unsigned char *buf = desc.capacity != 0 ? malloc(desc.capacity) : NULL;
     if (desc.capacity != 0 && buf == NULL) {
-        puts("payload       out of memory");
+        out("payload       out of memory\n");
         return;
     }
     psmsgr_state_info info;
@@ -470,20 +516,20 @@ static void print_hex(psmsgr_state_reader *r)
     for (int i = 0; i < BUSY_RETRIES && rc == PSMSGR_E_BUSY; ++i)
         rc = psmsgr_state_read(r, buf, desc.capacity, &info);
     if (rc != PSMSGR_OK) {
-        printf("payload       %s\n", psmsgr_strerror(rc));
+        out("payload       %s\n", psmsgr_strerror(rc));
     } else {
-        printf("payload       generation %" PRIu32 ", %" PRIu32 " bytes\n", info.generation,
-               info.length);
+        out("payload       generation %" PRIu32 ", %" PRIu32 " bytes\n", info.generation,
+            info.length);
         hexdump(buf, info.length < HEX_MAX ? info.length : HEX_MAX);
         if (info.length > HEX_MAX)
-            printf("  ... %" PRIu32 " more bytes\n", info.length - HEX_MAX);
+            out("  ... %" PRIu32 " more bytes\n", info.length - HEX_MAX);
     }
     free(buf);
 }
 
 static int dump(psmsgr_state_reader *r, const options *o, const target *t)
 {
-    printf("channel       %s (%s)\n", o->name, t->shown);
+    out("channel       %s (%s)\n", o->name, t->shown);
     bool read_ok;
     int rc = dump_raw(t, &read_ok);
     print_liveness(r);
@@ -559,26 +605,27 @@ static BOOL WINAPI on_ctrl(DWORD event)
     return TRUE;
 }
 
-static HANDLE console_out = INVALID_HANDLE_VALUE;
-static DWORD console_mode;
-
-static void restore_console_mode(void)
-{
-    (void)SetConsoleMode(console_out, console_mode);
-}
-
-/* Returns whether stdout is a console, which then draws the redraw's escape
- * sequences until the tool exits. */
+/* Returns whether stdout is a console. */
 static bool watch_setup(void)
 {
     (void)SetConsoleCtrlHandler(on_ctrl, TRUE);
-    if (_isatty(_fileno(stdout)) == 0)
-        return false;
-    console_out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (GetConsoleMode(console_out, &console_mode) &&
-        SetConsoleMode(console_out, console_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-        (void)atexit(restore_console_mode);
-    return true;
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) != 0;
+}
+
+/* Clears the console with its own functions, not escape sequences, which
+ * would need its mode changed. */
+static void clear_screen(void)
+{
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(h, &info))
+        return;
+    DWORD cells = (DWORD)info.dwSize.X * (DWORD)info.dwSize.Y, done;
+    COORD home = { 0, 0 };
+    (void)FillConsoleOutputCharacterW(h, L' ', cells, home, &done);
+    (void)FillConsoleOutputAttribute(h, info.wAttributes, cells, home, &done);
+    (void)SetConsoleCursorPosition(h, home);
 }
 #else
 static void sleep_ms(unsigned ms)
@@ -597,6 +644,11 @@ static bool watch_setup(void)
     (void)sigaction(SIGTERM, &sa, NULL);
     return isatty(STDOUT_FILENO) == 1;
 }
+
+static void clear_screen(void)
+{
+    out("\033[H\033[2J");
+}
 #endif
 
 static int watch(psmsgr_state_reader *r, const options *o, const target *t)
@@ -605,9 +657,9 @@ static int watch(psmsgr_state_reader *r, const options *o, const target *t)
     watch_key key = watch_key_of(r, t);
     for (bool first = true; !stop; first = false) {
         if (tty)
-            fputs("\033[H\033[2J", stdout);
+            clear_screen();
         else if (!first)
-            putchar('\n');
+            out("\n");
         (void)dump(r, o, t);
 
         watch_key next = key;
@@ -628,8 +680,8 @@ static int watch(psmsgr_state_reader *r, const options *o, const target *t)
 static int usage_error(const char *msg)
 {
     if (msg != NULL)
-        fprintf(stderr, "psmsgr-dump: %s\n", msg);
-    fputs(usage_text, stderr);
+        err_out("psmsgr-dump: %s\n", msg);
+    err_out("%s", usage_text);
     return EXIT_USAGE;
 }
 
@@ -647,21 +699,6 @@ static char *utf8(const wchar_t *w)
     return s;
 }
 
-static UINT console_cp;
-
-static void restore_console_cp(void)
-{
-    (void)SetConsoleOutputCP(console_cp);
-}
-
-/* The output is UTF-8 (a path can be anything): a console is told so until
- * the tool exits. */
-static void console_utf8(void)
-{
-    console_cp = GetConsoleOutputCP(); /* 0: no console */
-    if (console_cp != 0 && console_cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
-        (void)atexit(restore_console_cp);
-}
 #endif
 
 static int run(int argc, char **argv)
@@ -680,7 +717,7 @@ static int run(int argc, char **argv)
         case 'd': o.dir = optarg; break;
         case 'w': o.watch = true; break;
         case 'x': o.hex = true; break;
-        case 'h': fputs(usage_text, stdout); return 0;
+        case 'h': out("%s", usage_text); return 0;
         default:  return usage_error(NULL);
         }
     }
@@ -752,7 +789,6 @@ int wmain(int argc, wchar_t **wargv)
         error("out of memory");
         return EXIT_INVALID;
     }
-    console_utf8();
     for (int i = 0; i < argc; ++i) {
         if ((argv[i] = utf8(wargv[i])) == NULL)
             return usage_error("an argument is not valid UTF-16");

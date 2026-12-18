@@ -375,8 +375,10 @@ read-only raw header view, and it is shipped in `psmsgr-tools` for
 debugging on the target. On Windows it is `psmsgr-dump.exe`, in the
 release zip (build-and-test.md), and `--watch` exits 0 on Ctrl+C. It takes
 its arguments as UTF-16 (`wmain`) and passes them to the library as UTF-8,
-so a non-ASCII `--dir` names the same directory as everywhere else, and it
-writes UTF-8: a console is switched to UTF-8 output until the tool exits.
+so a non-ASCII `--dir` names the same directory as everywhere else. It
+writes UTF-8, and a console as UTF-16 (`WriteConsoleW`), clearing it for a
+redraw with the console functions: the console's code page and mode, which
+it may share with other programs, are never changed.
 
 - **Raw view.** The data file is opened `O_RDONLY | O_NOFOLLOW` and read
   with `pread`, never written. On Windows it is opened without following a
@@ -401,8 +403,7 @@ writes UTF-8: a console is switched to UTF-8 output until the tool exits.
 - **`--watch`** redraws whenever the value, the writer's liveness or the file
   changes: it blocks in `psmsgr_state_wait`, polls on `NO_NOTIFY` channels,
   and exits 0 on `SIGINT` or `SIGTERM` (on Windows, Ctrl+C or Ctrl+Break,
-  however often, seen within the 1 s wait; the console's output mode is
-  restored on exit). A missing or invalid channel is shown and
+  however often, seen within the 1 s wait). A missing or invalid channel is shown and
   watched, not an error.
 - **Exit status:** 0 ok, 1 channel missing or invalid, 2 usage error
   (including an invalid name).

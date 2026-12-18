@@ -579,13 +579,6 @@ static void dir_is_resolved_like_the_library(void **state)
 
     psmsgr_state_writer_close(other);
     psmsgr_state_writer_close(w);
-    /* What the fixture's cleanup, by Win32 paths, cannot name. */
-    char path[700];
-    snprintf(path, sizeof path, "%s\\psmsgr.%s.state", verbatim_space, CHAN);
-    assert_int_equal(remove_file(path), 0);
-    snprintf(path, sizeof path, "%s\\psmsgr.%s.lock", verbatim_space, CHAN);
-    (void)remove_file(path);
-    assert_int_equal(remove_dir(verbatim_space), 0);
 }
 
 /* The arguments as UTF-8: the C runtime passes main() the ANSI code page's. */

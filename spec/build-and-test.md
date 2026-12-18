@@ -640,7 +640,9 @@ used.
     anything is asserted. The test takes its own arguments from the UTF-16
     command line, so a non-ASCII build directory works. A Windows-only case
     checks that the tool reads the file the library opens: `sub ` names
-    `sub`, while a verbatim `sub ` names another directory.
+    `sub`, while a verbatim `sub ` names another directory. The fixture
+    removes the test directory by its verbatim path, so such a name goes
+    with it even when a test fails.
   - Windows only:
     - `RECREATE` and `unlink` while another process maps the channel, and
       an open racing an `unlink` that is held between setting the deletion

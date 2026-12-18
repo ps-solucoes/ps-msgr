@@ -140,7 +140,11 @@ static inline int make_test_dir(void **state)
 static inline int remove_test_dir(void **state)
 {
     (void)state;
-    (void)remove_tree(wpath(test_dir));
+    /* Verbatim, so that what is enumerated is removed by its exact name
+     * (a "sub " would otherwise name "sub"). test_dir is absolute. */
+    char root[sizeof test_dir + 4];
+    snprintf(root, sizeof root, "\\\\?\\%s", test_dir);
+    (void)remove_tree(wpath(root));
     (void)SetEnvironmentVariableW(L"PSMSGR_DIR", NULL); /* see the Linux version */
     return 0;
 }
