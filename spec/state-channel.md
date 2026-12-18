@@ -601,8 +601,9 @@ from [`bench/results/2026-12-17-win-spike/`](../bench/results/2026-12-17-win-spi
   directory given either way names the same files.
 - When a handle is opened, `dir` is made absolute once
   (`GetFullPathNameW`, against the working directory of that moment) and
-  turned into a verbatim `\\?\` path (`\\?\UNC\` for a share; a `\\?\` or
-  `\\.\` path is kept as given). Every file of the handle is opened by that
+  turned into a verbatim `\\?\` path (`\\?\UNC\` for a share, `\\?\` in place
+  of a device path's `\\.\`). A `dir` that is already verbatim is kept as
+  given, unresolved. Every file of the handle is opened by that
   path: a later change of the working directory moves nothing, and an open
   names exactly the file given, as the leftover sweep (5.1 step 3) found
   it, without Win32 stripping trailing dots and spaces. A separator is

@@ -588,8 +588,9 @@ used.
   library's are compiled separately with `PSMSGR_STATIC`, which its CMake
   target also passes to its users, so that a program linking it exports
   nothing. A program that links it through `psmsgr.pc` passes
-  `-DPSMSGR_STATIC` itself and links with `pkg-config --static`, whose
-  `Libs.private` adds `-lbcrypt -lntdll`.
+  `-DPSMSGR_STATIC` itself, selects the archive with the driver's `-static`
+  (or names `libpsmsgr.a`), and takes its flags from `pkg-config --static`,
+  whose `Libs.private` adds `-lbcrypt -lntdll`.
 - **Flags:** the C11 and warning flags of *C library*, with `-Werror` in
   every preset. The ELF-only flags (`-fPIC`, `-fvisibility=hidden`, the
   version script, `relro`) don't apply; exports come from the module-definition

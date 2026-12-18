@@ -187,19 +187,20 @@ static int env_dir(wchar_t **out)
  * once against the working directory of the moment, so that a later change
  * of it moves no handle; and verbatim (\\?\), so that an open names exactly
  * the file given, as enumerated by the sweep (Win32 normalization would strip
- * trailing dots and spaces). Frees dir. OK | SYS. */
+ * trailing dots and spaces). A \\?\ dir is kept as given. Takes dir: returns
+ * it or frees it. OK | SYS. */
 static int verbatim_dir(wchar_t *dir, wchar_t **out)
 {
+    if (wcsncmp(dir, L"\\\\?\\", 4) == 0) {
+        *out = dir;
+        return PSMSGR_OK;
+    }
     /* Room for the full path at buf + 6, to become \\?\UNC\server\... */
     wchar_t *buf = NULL;
-    DWORD n = GetFullPathNameW(dir, 0, NULL, NULL);
+    DWORD n = GetFullPathNameW(dir, 0, NULL, NULL), got;
     for (;;) {
-        if (n == 0) {
-            DWORD e = GetLastError();
-            free(buf);
-            free(dir);
-            return fail(e);
-        }
+        if (n == 0)
+            goto failed;
         wchar_t *grown = realloc(buf, ((size_t)n + 6) * sizeof *buf);
         if (grown == NULL) {
             free(buf);
@@ -207,26 +208,32 @@ static int verbatim_dir(wchar_t *dir, wchar_t **out)
             return psmi_error_nomem();
         }
         buf = grown;
-        DWORD got = GetFullPathNameW(dir, n, buf + 6, NULL);
-        if (got < n) {
-            n = got;
+        if ((got = GetFullPathNameW(dir, n, buf + 6, NULL)) == 0)
+            goto failed;
+        if (got < n)
             break;
-        }
         n = got; /* the working directory changed in between and grew */
     }
     free(dir);
 
     wchar_t *full = buf + 6;
-    if (wcsncmp(full, L"\\\\?\\", 4) == 0 || wcsncmp(full, L"\\\\.\\", 4) == 0) {
-        wmemmove(buf, full, (size_t)n + 1); /* verbatim or a device path already */
+    if (wcsncmp(full, L"\\\\.\\", 4) == 0) {
+        full[2] = L'?'; /* a device path: the same one, verbatim */
+        wmemmove(buf, full, (size_t)got + 1);
     } else if (wcsncmp(full, L"\\\\", 2) == 0) {
         wmemcpy(buf, L"\\\\?\\UNC\\", 8); /* \\server\share: over its two backslashes */
     } else {
         wmemcpy(buf + 2, L"\\\\?\\", 4); /* C:\... */
-        wmemmove(buf, buf + 2, (size_t)n + 5);
+        wmemmove(buf, buf + 2, (size_t)got + 5);
     }
     *out = buf;
     return PSMSGR_OK;
+
+failed:;
+    DWORD e = GetLastError();
+    free(buf);
+    free(dir);
+    return fail(e);
 }
 
 int psmi_paths_init(psmi_paths *p, const char *explicit_dir, const char *name)
