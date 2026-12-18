@@ -839,6 +839,59 @@ static void wait_follows_unlink(void **state)
     psmsgr_state_reader_close(r);
 }
 
+/* Two publishes during one wait: it returns once, at the latest value. */
+static void wait_returns_once_for_two_publishes(void **state)
+{
+    psmsgr_state_writer *w = NULL;
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    psmsgr_state_reader *r = open_reader(CHAN);
+    uint32_t gen;
+    assert_rc(publish_str(w, "a", &gen), PSMSGR_OK);
+    assert_rc(psmsgr_state_wait(r, 0, 0), PSMSGR_OK); /* attach */
+
+    waiter wt;
+    assert_int_equal(waiter_start(&wt, r, gen, 10000), 0);
+    sleep_ms(50); /* likely blocked by now; the test holds either way */
+    int rc_b = publish_str(w, "b", NULL);
+    int rc_c = publish_str(w, "c", NULL);
+    int rc_wait = waiter_join(&wt);
+    assert_rc(rc_b, PSMSGR_OK);
+    assert_rc(rc_c, PSMSGR_OK);
+    assert_rc(rc_wait, PSMSGR_OK);
+    char buf[8];
+    psmsgr_state_info info;
+    assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
+    assert_string_equal(buf, "c");
+    assert_uint_equal(info.generation, gen_after(gen, 2));
+    psmsgr_state_writer_close(w);
+    psmsgr_state_reader_close(r);
+}
+
+/* A recreate into NO_NOTIFY during a wait: the retire wakes the waiter, which
+ * attaches to the new file and cannot wait on it. */
+static void wait_follows_recreate_into_no_notify(void **state)
+{
+    psmsgr_state_writer *w = NULL;
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    psmsgr_state_reader *r = open_reader(CHAN);
+    uint32_t gen;
+    assert_rc(publish_str(w, "a", &gen), PSMSGR_OK);
+    assert_rc(psmsgr_state_wait(r, 0, 0), PSMSGR_OK); /* attach */
+    psmsgr_state_writer_close(w);
+
+    waiter wt;
+    assert_int_equal(waiter_start(&wt, r, gen, 10000), 0);
+    sleep_ms(50); /* likely blocked by now; the test holds either way */
+    uint64_t start = psmsgr_now_ns();
+    int rc_open = open_writer(CHAN, 8, 2, PSMSGR_STATE_RECREATE | PSMSGR_STATE_NO_NOTIFY, &w);
+    int rc_wait = waiter_join(&wt);
+    assert_rc(rc_open, PSMSGR_OK);
+    assert_rc(rc_wait, PSMSGR_E_NOTSUP);
+    assert_true(elapsed_ms(start) < 500); /* woken, not found at a slice's end */
+    psmsgr_state_writer_close(w);
+    psmsgr_state_reader_close(r);
+}
+
 static void wait_not_supported_without_notify(void **state)
 {
     psmsgr_state_writer *w = NULL;
@@ -1837,6 +1890,8 @@ int main(int argc, char **argv)
         TEST(wait_timeouts),
         TEST(wait_follows_retire),
         TEST(wait_follows_unlink),
+        TEST(wait_returns_once_for_two_publishes),
+        TEST(wait_follows_recreate_into_no_notify),
         TEST(wait_not_supported_without_notify),
         TEST(wait_interrupted_by_signal),
     };

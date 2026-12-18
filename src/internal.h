@@ -61,6 +61,20 @@ extern bool psmi_test_waitv_enosys;
 /* Called in psmi_unlink between setting a file's deletion and closing the
  * handle that set it: the name is delete-pending meanwhile (§9.3). */
 extern void (*psmi_test_delete_set)(void);
+
+/* Called in a wait's sleep on notify value n (§9.5): before the event's
+ * create, between the create and the re-check of notify, after the re-check,
+ * and when the sleep times out. */
+enum {
+    PSMI_TEST_BEFORE_CREATE,
+    PSMI_TEST_BEFORE_RECHECK,
+    PSMI_TEST_BEFORE_SLEEP,
+    PSMI_TEST_TIMED_OUT
+};
+extern void (*psmi_test_wait_point)(int point, uint32_t n);
+
+/* Called in a publish's wake right after the increment of notify from m. */
+extern void (*psmi_test_notified)(uint32_t m);
 #endif
 
 /* Sets the generation the writer's next publish will carry (must not be 0). */
