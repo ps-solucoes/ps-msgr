@@ -622,23 +622,23 @@ static bool watch_setup(void)
     return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) != 0;
 }
 
-/* Clears the visible window, not the scrollback, and homes the cursor in
- * it, as ESC[H ESC[2J does; with the console's own functions, since escape
- * sequences would need its mode changed. */
+/* Clears the visible rows, not the scrollback, and homes the cursor on the
+ * first, as ESC[H ESC[2J does; with the console's own functions, since
+ * escape sequences would need its mode changed. Whole rows, from column 0,
+ * where every line starts, even in a window scrolled sideways. */
 static void clear_screen(void)
 {
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO info;
     if (!GetConsoleScreenBufferInfo(h, &info))
         return;
-    SMALL_RECT win = info.srWindow;
-    DWORD width = (DWORD)(win.Right - win.Left + 1), done;
-    for (SHORT y = win.Top; y <= win.Bottom; ++y) {
-        COORD at = { win.Left, y };
-        (void)FillConsoleOutputCharacterW(h, L' ', width, at, &done);
-        (void)FillConsoleOutputAttribute(h, info.wAttributes, width, at, &done);
-    }
-    (void)SetConsoleCursorPosition(h, (COORD){ win.Left, win.Top });
+    SHORT top = info.srWindow.Top;
+    DWORD rows = (DWORD)(info.srWindow.Bottom - top + 1), done;
+    DWORD cells = rows * (DWORD)info.dwSize.X;
+    COORD home = { 0, top };
+    (void)FillConsoleOutputCharacterW(h, L' ', cells, home, &done);
+    (void)FillConsoleOutputAttribute(h, info.wAttributes, cells, home, &done);
+    (void)SetConsoleCursorPosition(h, home);
 }
 #else
 static void sleep_ms(unsigned ms)
