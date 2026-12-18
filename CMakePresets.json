@@ -70,6 +70,16 @@
         "CMAKE_INSTALL_PREFIX": "/usr",
         "CMAKE_INSTALL_LIBDIR": "lib/arm-linux-gnueabihf"
       }
+    },
+    {
+      "name": "mingw-x64",
+      "displayName": "Windows x64 cross build (llvm-mingw)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/x86_64-w64-mingw32.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "PSMSGR_BUILD_TOOLS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -78,7 +88,8 @@
     { "name": "tsan", "configurePreset": "tsan" },
     { "name": "release", "configurePreset": "release" },
     { "name": "armhf", "configurePreset": "armhf" },
-    { "name": "armhf-release", "configurePreset": "armhf-release" }
+    { "name": "armhf-release", "configurePreset": "armhf-release" },
+    { "name": "mingw-x64", "configurePreset": "mingw-x64" }
   ],
   "testPresets": [
     {
@@ -92,7 +103,8 @@
     { "name": "tsan", "inherits": "base", "configurePreset": "tsan" },
     { "name": "release", "inherits": "base", "configurePreset": "release" },
     { "name": "armhf", "inherits": "base", "configurePreset": "armhf" },
-    { "name": "armhf-release", "inherits": "base", "configurePreset": "armhf-release" }
+    { "name": "armhf-release", "inherits": "base", "configurePreset": "armhf-release" },
+    { "name": "mingw-x64", "inherits": "base", "configurePreset": "mingw-x64" }
   ],
   "packagePresets": [
     { "name": "release", "configurePreset": "release", "generators": [ "DEB" ] },
@@ -147,6 +159,14 @@
         { "type": "build", "name": "armhf-release" },
         { "type": "test", "name": "armhf-release" },
         { "type": "package", "name": "armhf-release" }
+      ]
+    },
+    {
+      "name": "mingw-x64",
+      "steps": [
+        { "type": "configure", "name": "mingw-x64" },
+        { "type": "build", "name": "mingw-x64" },
+        { "type": "test", "name": "mingw-x64" }
       ]
     }
   ]

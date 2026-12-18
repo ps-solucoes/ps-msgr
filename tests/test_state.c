@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdbool.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -936,6 +937,44 @@ static void orphaned_file(void **state)
     assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
     assert_string_equal(buf, "three");
     psmsgr_state_writer_close(w);
+
+    /* So does a shorter wait: a sleep that times out checks too. */
+    gen = info.generation;
+    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "four", NULL), PSMSGR_OK);
+    assert_rc(psmsgr_state_wait(r, gen, 100), PSMSGR_OK);
+    assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
+    assert_string_equal(buf, "four");
+    psmsgr_state_writer_close(w);
+
+    /* And a caller that only polls, never sleeping: once per second. */
+    gen = info.generation;
+    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "five", NULL), PSMSGR_OK);
+    uint64_t t0 = psmsgr_now_ns();
+    int rc;
+    while ((rc = psmsgr_state_wait(r, gen, 0)) == PSMSGR_E_TIMEOUT &&
+           psmsgr_now_ns() - t0 < UINT64_C(3000000000))
+        (void)usleep(10000);
+    assert_rc(rc, PSMSGR_OK);
+    assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
+    assert_string_equal(buf, "five");
+    psmsgr_state_writer_close(w);
+
+    /* Even one that asks for any value (0), which the old file still has. */
+    assert_int_equal(unlink(data_path(CHAN)), 0);
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "six", NULL), PSMSGR_OK);
+    t0 = psmsgr_now_ns();
+    do {
+        (void)usleep(10000);
+        assert_rc(psmsgr_state_wait(r, 0, 0), PSMSGR_OK);
+        assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
+    } while (strcmp(buf, "six") != 0 && psmsgr_now_ns() - t0 < UINT64_C(3000000000));
+    assert_string_equal(buf, "six");
+    psmsgr_state_writer_close(w);
     psmsgr_state_reader_close(r);
 }
 
@@ -1332,6 +1371,64 @@ static int two_fds_child(void)
     return rc == PSMSGR_OK && psmsgr_state_writer_capacity(w) == 32 ? 0 : 1;
 }
 
+/* unlink keeps a channel it cannot retire (§7): out of address space, the
+ * header mapping fails. Exit code 77: the limit does not hold (qemu-user
+ * ignores RLIMIT_AS). */
+static int unretirable_child(void)
+{
+    psmsgr_state_writer *w = NULL;
+    if (open_writer(CHAN, 8, 2, 0, &w) != PSMSGR_OK || publish_str(w, "x", NULL) != PSMSGR_OK)
+        return 2;
+    psmsgr_state_writer_close(w);
+    psmsgr_state_reader *r = open_reader(CHAN);
+    psmsgr_state_info info;
+    if (r == NULL || psmsgr_state_peek(r, &info) != PSMSGR_OK)
+        return 2;
+
+    unsigned long pages;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f == NULL || fscanf(f, "%lu", &pages) != 1)
+        return 2;
+    (void)fclose(f);
+    struct rlimit old, lim;
+    if (getrlimit(RLIMIT_AS, &old) != 0)
+        return 2;
+    lim = (struct rlimit){ (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE), old.rlim_max };
+    if (setrlimit(RLIMIT_AS, &lim) != 0)
+        return 77;
+    void *probe = mmap(NULL, 1u << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (probe != MAP_FAILED) {
+        (void)munmap(probe, 1u << 20);
+        (void)setrlimit(RLIMIT_AS, &old);
+        return 77;
+    }
+    errno = 0;
+    int rc = psmsgr_state_unlink(CHAN, test_dir);
+    int e = errno;
+    (void)setrlimit(RLIMIT_AS, &old);
+
+    bool ok = rc == PSMSGR_E_SYS && e == ENOMEM;
+    ok = ok && access(data_path(CHAN), F_OK) == 0 && access(lock_path(CHAN), F_OK) == 0;
+    ok = ok && psmsgr_state_unlink(CHAN, test_dir) == PSMSGR_OK; /* with memory: retired */
+    ok = ok && psmsgr_state_peek(r, &info) == PSMSGR_E_NODATA;
+    return ok ? 0 : 1;
+}
+
+static void unlink_keeps_unretirable(void **state)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    assert_true(pid >= 0);
+    if (pid == 0)
+        _exit(unretirable_child());
+    int status = 0;
+    assert_int_equal(waitpid(pid, &status, 0), pid);
+    assert_true(WIFEXITED(status));
+    if (WEXITSTATUS(status) == 77)
+        skip();
+    assert_int_equal(WEXITSTATUS(status), 0);
+}
+
 static void recreate_with_two_fds(void **state)
 {
     fflush(NULL);
@@ -1429,6 +1526,7 @@ int main(void)
         TEST(missing_dir),
         TEST(fuzz_header),
         TEST(orphaned_file),
+        TEST(unlink_keeps_unretirable),
         TEST(wait_wakes_on_publish),
         TEST(wait_timeouts),
         TEST(wait_follows_retire),

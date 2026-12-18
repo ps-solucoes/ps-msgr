@@ -1,5 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0
 
+if(WIN32)
+    # The DLL as shipped: the PE ABI check, and the module-definition file it
+    # was linked with. The C tests are not ported to Windows yet.
+    find_program(PSMSGR_READOBJ llvm-readobj REQUIRED)
+    add_test(NAME pe_check
+        COMMAND ${CMAKE_COMMAND}
+            -DLIB=$<TARGET_FILE:psmsgr>
+            -DMAP=${PROJECT_SOURCE_DIR}/src/libpsmsgr.map
+            -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
+            -DVERSION=${PROJECT_VERSION}
+            -DREADOBJ=${PSMSGR_READOBJ}
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckAbiPe.cmake)
+    add_test(NAME def_check
+        COMMAND ${CMAKE_COMMAND}
+            -DDEF=${PSMSGR_DEF}
+            -DMAP=${PROJECT_SOURCE_DIR}/src/libpsmsgr.map
+            -DVERSION=${PROJECT_VERSION}
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDef.cmake)
+    set_tests_properties(pe_check def_check PROPERTIES LABELS abi)
+    return()
+endif()
+
 find_package(Threads REQUIRED)
 find_package(cmocka 2.0 CONFIG)
 if(NOT cmocka_FOUND)

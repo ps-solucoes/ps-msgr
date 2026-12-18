@@ -123,7 +123,7 @@ typedef struct psmsgr_state_options {
     uint32_t    capacity;      /* max payload bytes, 0 .. PSMSGR_STATE_MAX_CAPACITY */
     uint32_t    slot_count;    /* 2 .. 16; default PSMSGR_STATE_DEFAULT_SLOTS */
     uint32_t    payload_type;  /* application tag; default 0 */
-    uint32_t    mode;          /* file mode; default 0644; ignored on Windows */
+    uint32_t    mode;          /* file mode; default 0644; Windows: checked, ignored */
     uint32_t    flags;         /* PSMSGR_STATE_* */
     const char *dir;           /* NULL: $PSMSGR_DIR, else /dev/shm (Windows: else INVAL) */
 } psmsgr_state_options;

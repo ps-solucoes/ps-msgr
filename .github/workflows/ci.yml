@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [dev, dev-clang, tsan, release, armhf, armhf-release]
+        preset: [dev, dev-clang, tsan, release, armhf, armhf-release, mingw-x64]
     steps:
       - uses: actions/checkout@v7
 

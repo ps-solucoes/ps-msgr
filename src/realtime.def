@@ -1,0 +1,5 @@
+; The one function the library imports from api-ms-win-core-realtime-l1-1-1
+; (spec/state-channel.md §9.6); CMakeLists.txt makes an import library of it.
+LIBRARY api-ms-win-core-realtime-l1-1-1.dll
+EXPORTS
+    QueryUnbiasedInterruptTimePrecise
