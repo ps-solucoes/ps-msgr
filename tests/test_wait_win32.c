@@ -6,6 +6,7 @@
 #include "os.h"
 #include "state_util.h"
 
+#include <aclapi.h>
 #include <inttypes.h>
 
 /* ---- the event's name -------------------------------------------------------- */
@@ -165,8 +166,40 @@ static void publish_at_each_point_wakes(void **state)
 
 /* ---- the event's security descriptor ------------------------------------------ */
 
+/* The DACL of the event for CHAN's value n: exactly one ACE, which allows
+ * Everyone SYNCHRONIZE | EVENT_MODIFY_STATE. The test is the event's owner,
+ * which may always read its descriptor. */
+static bool event_dacl_is_everyone(uint32_t n)
+{
+    const wchar_t *name = event_of(CHAN, n);
+    HANDLE h = name == NULL ? NULL : OpenEventW(READ_CONTROL, FALSE, name);
+    if (h == NULL)
+        return false;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD e = GetSecurityInfo(h, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl,
+                              NULL, &sd);
+    CloseHandle(h);
+    if (e != ERROR_SUCCESS)
+        return false;
+    BYTE everyone[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof everyone;
+    ACCESS_ALLOWED_ACE *ace = NULL;
+    bool ok = dacl != NULL && dacl->AceCount == 1 && GetAce(dacl, 0, (void **)&ace) &&
+              ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+              ace->Mask == (SYNCHRONIZE | EVENT_MODIFY_STATE) &&
+              CreateWellKnownSid(WinWorldSid, NULL, everyone, &size) &&
+              EqualSid(&ace->SidStart, everyone);
+    LocalFree(sd);
+    return ok;
+}
+
+/* Static: a waiter can outlive a test that failed while it waited. */
+static waiter waiter_a, waiter_b;
+
 /* §9.5: a second waiter on the same value opens the event the first one
- * created, which its descriptor allows only for the access a waiter asks. */
+ * created, which its descriptor (Everyone: SYNCHRONIZE | EVENT_MODIFY_STATE)
+ * allows only for the access a waiter asks. */
 static void second_waiter_opens_the_event(void **state)
 {
     psmsgr_state_writer *w = NULL;
@@ -174,26 +207,32 @@ static void second_waiter_opens_the_event(void **state)
     psmsgr_state_reader *ra = open_reader(CHAN), *rb = open_reader(CHAN);
     uint32_t gen;
     assert_rc(publish_str(w, "a", &gen), PSMSGR_OK);
+    uint32_t n = notify_of(CHAN);
 
     count_points();
-    waiter a = { .r = ra, .last = gen }, b = { .r = rb, .last = gen };
-    assert_int_equal(thread_start(&a.thread, waiter_main, &a), 0);
+    waiter_a = (waiter){ .r = ra, .last = gen };
+    waiter_b = (waiter){ .r = rb, .last = gen };
+    assert_int_equal(thread_start(&waiter_a.thread, waiter_main, &waiter_a), 0);
     for (int i = 0; i < 1000 && __atomic_load_n(&sleeps, __ATOMIC_ACQUIRE) < 1; ++i)
         sleep_ms(1);
-    assert_int_equal(thread_start(&b.thread, waiter_main, &b), 0);
-    for (int i = 0; i < 1000 && __atomic_load_n(&sleeps, __ATOMIC_ACQUIRE) < 2; ++i)
+    int rc_b = thread_start(&waiter_b.thread, waiter_main, &waiter_b);
+    for (int i = 0; rc_b == 0 && i < 1000 && __atomic_load_n(&sleeps, __ATOMIC_ACQUIRE) < 2; ++i)
         sleep_ms(1);
     unsigned both = __atomic_load_n(&sleeps, __ATOMIC_ACQUIRE);
+    bool dacl = event_dacl_is_everyone(n);
     int rc_pub = publish_str(w, "b", NULL);
-    thread_join(&a.thread);
-    thread_join(&b.thread);
+    thread_join(&waiter_a.thread);
+    if (rc_b == 0)
+        thread_join(&waiter_b.thread);
     psmi_test_wait_point = NULL;
 
+    assert_int_equal(rc_b, 0);
     assert_int_equal(both, 2);
     assert_int_equal(opened, 1);
+    assert_true(dacl);
     assert_rc(rc_pub, PSMSGR_OK);
-    assert_rc(a.rc, PSMSGR_OK);
-    assert_rc(b.rc, PSMSGR_OK);
+    assert_rc(waiter_a.rc, PSMSGR_OK);
+    assert_rc(waiter_b.rc, PSMSGR_OK);
     assert_int_equal(timeouts, 0);
     psmsgr_state_writer_close(w);
     psmsgr_state_reader_close(ra);
@@ -224,7 +263,7 @@ static void third_party_set_is_bounded(void **state)
     CloseHandle(set);
     print_message("%u wake-ups in %" PRIu64 " ms\n", creates, ms);
     assert_rc(rc, PSMSGR_E_TIMEOUT);
-    assert_true(ms >= 1000);
+    assert_true(ms >= 1000 && ms < 1500);
     assert_true(creates >= 10); /* woken: the name is the library's */
     assert_true(creates <= 150);
     psmsgr_state_writer_close(w);
@@ -249,16 +288,16 @@ static void replace_under_a_set_event(void **state)
     assert_non_null(set);
 
     count_points();
-    waiter wt = { .r = r, .last = gen };
+    waiter_a = (waiter){ .r = r, .last = gen };
     uint64_t start = psmsgr_now_ns();
-    assert_int_equal(thread_start(&wt.thread, waiter_main, &wt), 0);
+    assert_int_equal(thread_start(&waiter_a.thread, waiter_main, &waiter_a), 0);
     sleep_ms(50);
     psmsgr_state_writer_close(w);
     int rc_rm = remove_file(data_path(CHAN));
     int rc_open = open_writer(CHAN, 8, 2, 0, &w);
     uint32_t new_gen = 0;
     int rc_pub = rc_open == PSMSGR_OK ? publish_str(w, "new", &new_gen) : rc_open;
-    thread_join(&wt.thread);
+    thread_join(&waiter_a.thread);
     uint64_t ms = elapsed_ms(start);
     psmi_test_wait_point = NULL;
     CloseHandle(set);
@@ -267,9 +306,10 @@ static void replace_under_a_set_event(void **state)
     assert_int_equal(rc_rm, 0);
     assert_rc(rc_open, PSMSGR_OK);
     assert_rc(rc_pub, PSMSGR_OK);
-    assert_rc(wt.rc, PSMSGR_OK);
+    assert_rc(waiter_a.rc, PSMSGR_OK);
     assert_int_equal(timeouts, 0);
-    assert_true(ms < 2500);
+    assert_true(creates >= 10); /* the old event kept waking it */
+    assert_true(ms < 1500);     /* the first check, 1 s after the attach */
     char buf[8];
     psmsgr_state_info info;
     assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
@@ -392,7 +432,8 @@ static void no_lost_wake_ups(void **state)
         waiter_counts counts;
         bool ok = child_recv(&c[i], &counts, sizeof counts);
         uint32_t kept = ok && counts.timeouts < MAX_RECORDS ? counts.timeouts : MAX_RECORDS;
-        ok = ok && child_recv(&c[i], records, kept * sizeof *records);
+        ok = ok && counts.timeouts <= MAX_RECORDS &&
+             child_recv(&c[i], records, kept * sizeof *records);
         int result = child_result(&c[i]);
         if (!ok || result != 0) {
             print_message("waiter %d: exit code %d\n", i, result);
@@ -408,6 +449,11 @@ static void no_lost_wake_ups(void **state)
                 ++lost;
         }
     }
+    /* Every published value stamped, and the stop not. */
+    unsigned unstamped = published >= sizeof stamps / sizeof *stamps ? 1 : 0;
+    for (uint32_t k = 0; unstamped == 0 && k < published; ++k)
+        unstamped += stamps[k] == 0;
+    bool stop_stamped = published < sizeof stamps / sizeof *stamps && stamps[published] != 0;
     psmsgr_state_writer_close(w);
     for (int i = 0; i < WAITERS; ++i)
         (void)child_kill(&c[i]);
@@ -416,6 +462,8 @@ static void no_lost_wake_ups(void **state)
     assert_rc(rc, PSMSGR_OK);
     assert_rc(rc_stop, PSMSGR_OK);
     assert_int_equal(failed, 0);
+    assert_int_equal(unstamped, 0);
+    assert_false(stop_stamped);
     assert_int_equal(lost, 0);
     assert_true(slept >= 1000); /* the waiters did sleep */
 }

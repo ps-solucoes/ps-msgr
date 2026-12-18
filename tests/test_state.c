@@ -839,7 +839,7 @@ static void wait_follows_unlink(void **state)
     psmsgr_state_reader_close(r);
 }
 
-/* Two publishes during one wait: it returns once, at the latest value. */
+/* Two publishes during one wait: it is woken, and the latest value is read. */
 static void wait_returns_once_for_two_publishes(void **state)
 {
     psmsgr_state_writer *w = NULL;
@@ -852,12 +852,17 @@ static void wait_returns_once_for_two_publishes(void **state)
     waiter wt;
     assert_int_equal(waiter_start(&wt, r, gen, 10000), 0);
     sleep_ms(50); /* likely blocked by now; the test holds either way */
+    int early = __atomic_load_n(&wt.done, __ATOMIC_ACQUIRE);
+    uint64_t start = psmsgr_now_ns();
     int rc_b = publish_str(w, "b", NULL);
     int rc_c = publish_str(w, "c", NULL);
     int rc_wait = waiter_join(&wt);
+    uint64_t ms = elapsed_ms(start);
+    assert_int_equal(early, 0);
     assert_rc(rc_b, PSMSGR_OK);
     assert_rc(rc_c, PSMSGR_OK);
     assert_rc(rc_wait, PSMSGR_OK);
+    assert_true(ms < 500); /* woken, not found at a slice's end */
     char buf[8];
     psmsgr_state_info info;
     assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);

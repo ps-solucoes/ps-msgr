@@ -341,7 +341,7 @@ Every test uses its own temporary directory as the channel `dir`, never
 - `wait`: wakes on publish, times out, returns 0-timeout immediately, wakes
   on retire and on unlink, returns `NOTSUP` on `NO_NOTIFY` channels, and
   returns `INTR` when a signal arrives without `SA_RESTART`. Two publishes
-  during one wait return once, at the latest value; a recreate into
+  during one wait wake it; a recreate into
   `NO_NOTIFY` during a wait wakes it, and it returns `NOTSUP`.
 - Waitset (`tests/test_waitset.c`): argument checks, `TOOBIG` and `STATE`
   on `add`; one-shot reports with token and generation, in registration
