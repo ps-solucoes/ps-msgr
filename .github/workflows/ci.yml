@@ -79,7 +79,16 @@ jobs:
           "LLVM_MINGW=$(Join-Path $env:RUNNER_TEMP $name)" >> $env:GITHUB_ENV
 
       - name: Configure, build, test
+        env:
+          PSMSGR_TORTURE_SECONDS: 10
         run: cmake --workflow --preset ${{ matrix.preset }}
+
+      # As in the AArch64 job: the torture counters from CTest's log.
+      - name: Torture test counters
+        shell: bash
+        run: >-
+          sed -n '/ Test: test_torture$/,/^"test_torture" end time/p'
+          build/${{ matrix.preset }}/Testing/Temporary/LastTest.log | grep .
 
   format:
     name: format

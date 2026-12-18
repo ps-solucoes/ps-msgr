@@ -396,7 +396,15 @@ its own mapping of the file.
   threshold, because the rate depends on the machine.
 - Variants cover `slot_count` 2 and 3, and capacities 16 B, 4 KiB and 1 MiB.
 - Reader processes are forked while the test program is single-threaded,
-  with `PR_SET_PDEATHSIG`, and report their counts through a pipe.
+  with `PR_SET_PDEATHSIG`, and report their counts through a pipe. On
+  Windows a reader process is the test program in child mode, in the job
+  that kills it with the test program (*Windows*). It gets the run's
+  slots, capacity and duration from the environment, says when it is
+  ready, and reports its counts through the pipe of its result. The
+  deadline is set once every reader process is ready, and they start on an
+  event, so that starting a process does not eat into a short run. A
+  reader process that fails without reporting is a failure, not a hang:
+  a child's pipe closes after its result.
 - `PSMSGR_TORTURE_SECONDS` sets the duration per variant (default 1;
   fractions allowed). `docker/run.sh` passes it through. CTest's 300 s
   timeout still applies, so for long runs, run the binary directly. On the
@@ -505,7 +513,7 @@ works with any reader. `examples/check.sh [build-dir]` (default
 | C# Native AOT (in the C# job) | `dotnet publish` of `PsMsgr.AotSmoke` (`PublishAot=true`) with `TrimmerSingleWarn=false` (per-warning detail for library code) and IL2xxx/IL3xxx as errors (`TreatWarningsAsErrors`). Publish-time analysis only covers code the app reaches, so the smoke app MUST call every public API, including the generic helpers with a sample struct. Builds for linux-x64 and runs it. |
 | CPack | Build the `.deb` for armhf, amd64 and arm64 (in the AArch64 job), each kept as an artifact. |
 | Windows cross (x86-64) | `mingw-x64` workflow preset in the build container: build with `-Werror`, the PE ABI check, and the zip as an artifact. |
-| Windows (`windows-2025`) | `win-dev` and `win-release` workflow presets on the runner, with the torture test for 10 s per variant, then the C# check on Windows. See *Windows*. |
+| Windows (`windows-2025`) | `win-dev` and `win-release` workflow presets on the runner, with the torture test for 10 s per variant and its counters printed from `LastTest.log` as in the AArch64 job, then the C# check on Windows. See *Windows*. |
 
 ## Releases
 

@@ -14,7 +14,6 @@
 #include "state_util.h"
 
 #include <inttypes.h>
-#include <pthread.h>
 
 #define READER_THREADS 2
 #define READER_PROCS   2
@@ -180,17 +179,91 @@ static void reader_loop(const run_cfg *cfg, reader_stats *st)
 }
 
 typedef struct reader_thread {
-    pthread_t thread;
+    test_thread thread;
     const run_cfg *cfg;
     reader_stats stats;
 } reader_thread;
 
-static void *reader_thread_main(void *arg)
+static void reader_thread_main(void *arg)
 {
     reader_thread *t = arg;
     reader_loop(t->cfg, &t->stats);
-    return NULL;
 }
+
+#ifdef _WIN32
+
+/* A reader process is the test program in child mode (reader_child), in the
+ * job that kills it with the test program. It gets the run from the
+ * environment, says when it is ready, waits for the run's start event and
+ * sends its stats through the pipe of its result. The deadline is set when
+ * every reader is ready, so that starting a process does not eat into the
+ * run. */
+typedef struct reader_proc {
+    child c;
+} reader_proc;
+
+static int reader_child(void)
+{
+    run_cfg cfg = { 0 };
+    uint64_t ns;
+    char run[160], event[96];
+    DWORD n = GetEnvironmentVariableA("PSMSGR_TORTURE_RUN", run, sizeof run);
+    if (n == 0 || n >= sizeof run ||
+        sscanf(run, "%" SCNu32 " %" SCNu32 " %" SCNu64 " %95s", &cfg.slots, &cfg.capacity, &ns,
+               event) != 4)
+        return 3;
+    HANDLE start = OpenEventA(SYNCHRONIZE, FALSE, event);
+    char ready = 1;
+    if (start == NULL || !child_send(&ready, 1) ||
+        WaitForSingleObject(start, 60000) != WAIT_OBJECT_0)
+        return 3;
+    cfg.deadline_ns = psmsgr_now_ns() + ns;
+    reader_stats st;
+    reader_loop(&cfg, &st);
+    return child_send(&st, sizeof st) ? 0 : 3;
+}
+
+/* A child that fails before it is ready. */
+static int reader_child_fails(void)
+{
+    return 3;
+}
+
+static reader_proc reader_proc_start(const run_cfg *cfg, uint64_t ns, const char *event)
+{
+    char run[160];
+    snprintf(run, sizeof run, "%" PRIu32 " %" PRIu32 " %" PRIu64 " %s", cfg->slots, cfg->capacity,
+             ns, event);
+    set_env("PSMSGR_TORTURE_RUN", run);
+    reader_proc p = { child_start(reader_child) };
+    unset_env("PSMSGR_TORTURE_RUN");
+    return p;
+}
+
+/* Waits until the child is ready; a child that fails first is seen when its
+ * stats are collected. */
+static void reader_proc_wait_ready(reader_proc *p)
+{
+    char ready;
+    (void)child_recv(&p->c, &ready, 1);
+}
+
+/* Collects the child's stats; false if it did not send them and return 0.
+ * The child then waits to be ended, as every child does. */
+static bool reader_proc_finish(reader_proc *p, reader_stats *st)
+{
+    bool ok = child_recv(&p->c, st, sizeof *st) && child_result(&p->c) == 0;
+    if (p->c.process != NULL) {
+        TerminateProcess(p->c.process, 0);
+        WaitForSingleObject(p->c.process, INFINITE);
+        CloseHandle(p->c.process);
+    }
+    if (p->c.pipe != NULL)
+        CloseHandle(p->c.pipe);
+    return ok;
+}
+
+#else
 
 typedef struct reader_proc {
     pid_t pid;
@@ -237,6 +310,8 @@ static bool reader_proc_finish(reader_proc *c, reader_stats *st)
     }
     return c->pid > 0 && n == (ssize_t)sizeof *st && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
+
+#endif
 
 /* ---- writer ------------------------------------------------------------------- */
 
@@ -327,16 +402,30 @@ static uint64_t bad_reads(const reader_stats *s)
 static void run(run_cfg *cfg, uint64_t ns, run_result *res)
 {
     memset(res, 0, sizeof *res);
-    cfg->deadline_ns = psmsgr_now_ns() + ns;
-
     reader_proc procs[READER_PROCS];
+#ifdef _WIN32
+    static unsigned runs;
+    char event[96];
+    snprintf(event, sizeof event, "Local\\psmsgr-torture-%lu-%u",
+             (unsigned long)GetCurrentProcessId(), runs++);
+    HANDLE start = CreateEventA(NULL, TRUE, FALSE, event);
+    assert_non_null(start);
+    for (unsigned i = 0; i < cfg->procs; ++i)
+        procs[i] = reader_proc_start(cfg, ns, event);
+    for (unsigned i = 0; i < cfg->procs; ++i)
+        reader_proc_wait_ready(&procs[i]);
+    cfg->deadline_ns = psmsgr_now_ns() + ns;
+    SetEvent(start);
+#else
+    cfg->deadline_ns = psmsgr_now_ns() + ns;
     for (unsigned i = 0; i < cfg->procs; ++i)
         procs[i] = reader_proc_start(cfg);
+#endif
     reader_thread threads[READER_THREADS];
     bool started[READER_THREADS] = { false };
     for (unsigned i = 0; i < cfg->threads; ++i) {
         threads[i].cfg = cfg;
-        started[i] = pthread_create(&threads[i].thread, NULL, reader_thread_main, &threads[i]) == 0;
+        started[i] = thread_start(&threads[i].thread, reader_thread_main, &threads[i]) == 0;
     }
 
     psmsgr_state_writer *w = NULL;
@@ -346,7 +435,7 @@ static void run(run_cfg *cfg, uint64_t ns, run_result *res)
 
     for (unsigned i = 0; i < cfg->threads; ++i) {
         if (started[i]) {
-            pthread_join(threads[i].thread, NULL);
+            thread_join(&threads[i].thread);
             res->r[i] = threads[i].stats;
         } else {
             res->r[i].bad_rc = 1;
@@ -357,6 +446,9 @@ static void run(run_cfg *cfg, uint64_t ns, run_result *res)
     for (unsigned i = 0; i < cfg->procs; ++i)
         res->proc_ok[cfg->threads + i] = reader_proc_finish(&procs[i], &res->r[cfg->threads + i]);
     psmsgr_state_writer_close(w);
+#ifdef _WIN32
+    CloseHandle(start);
+#endif
 }
 
 static void report(const run_cfg *cfg, const run_result *res, double seconds)
@@ -444,8 +536,30 @@ static void torn_reads_are_detected(void **state)
     assert_uint_not_equal(data + gen + len, 0);
 }
 
-int main(void)
+#ifdef _WIN32
+/* A reader process that fails without sending its stats is reported, not
+ * waited for. */
+static void failed_reader_is_reported(void **state)
 {
+    reader_proc p = { child_start(reader_child_fails) };
+    assert_non_null(p.c.process);
+    reader_stats st;
+    assert_false(reader_proc_finish(&p, &st));
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    crc32_init(); /* before a reader child runs */
+#ifdef _WIN32
+    static const child_entry children[] = { CHILD_ENTRY(reader_child),
+                                            CHILD_ENTRY(reader_child_fails) };
+    child_dispatch(argc, argv, children, sizeof children / sizeof *children);
+#else
+    (void)argc;
+    (void)argv;
+#endif
+
     const char *env = getenv("PSMSGR_TORTURE_SECONDS");
     if (env != NULL && env[0] != '\0') {
         char *end;
@@ -456,12 +570,14 @@ int main(void)
         }
         duration_ns = (uint64_t)(s * 1e9 + 0.5);
     }
-    crc32_init();
 
     const struct CMUnitTest tests[] = {
-        TEST(torture_2_slots_16b),     TEST(torture_2_slots_4k), TEST(torture_2_slots_1m),
-        TEST(torture_3_slots_16b),     TEST(torture_3_slots_4k), TEST(torture_3_slots_1m),
+        TEST(torture_2_slots_16b),       TEST(torture_2_slots_4k), TEST(torture_2_slots_1m),
+        TEST(torture_3_slots_16b),       TEST(torture_3_slots_4k), TEST(torture_3_slots_1m),
         TEST(torn_reads_are_detected),
+#ifdef _WIN32
+        TEST(failed_reader_is_reported),
+#endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
