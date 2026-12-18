@@ -138,6 +138,43 @@ static void lock_held_on_old_inode_is_not_a_writer(void **state)
     release_held();
 }
 
+#ifdef _WIN32
+/* ---- delete-pending (state-channel.md §9.1, §9.3) ------------------------------ */
+
+static bool pending_seen;
+static int pending_rc;
+
+/* Inside unlink, between setting the data file's deletion and closing the
+ * handle: a reader opening the channel finds no file. */
+static void open_while_delete_pending(void)
+{
+    psmi_test_delete_set = NULL;
+    HANDLE h = open_raw(data_path(CHAN), 0);
+    pending_seen = h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED;
+    if (h != INVALID_HANDLE_VALUE)
+        CloseHandle(h);
+    psmsgr_state_reader *r = open_reader(CHAN);
+    psmsgr_state_info info;
+    pending_rc = r == NULL ? PSMSGR_E_SYS : psmsgr_state_peek(r, &info);
+    psmsgr_state_reader_close(r);
+}
+
+static void open_racing_unlink_finds_no_file(void **state)
+{
+    psmsgr_state_writer *w = NULL;
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "a", NULL), PSMSGR_OK);
+    psmsgr_state_writer_close(w);
+
+    psmi_test_delete_set = open_while_delete_pending;
+    int rc = psmsgr_state_unlink(CHAN, test_dir);
+    psmi_test_delete_set = NULL;
+    assert_rc(rc, PSMSGR_OK);
+    assert_true(pending_seen);
+    assert_rc(pending_rc, PSMSGR_E_NODATA);
+}
+#endif
+
 /* ---- waitset ------------------------------------------------------------------ */
 
 /* On Windows there is no waitset (state-channel.md §9): NOTSUP either way. */
@@ -157,6 +194,9 @@ int main(void)
         TEST(generation_wraps_skipping_zero),
         TEST(unlink_racing_open_never_gives_two_writers),
         TEST(lock_held_on_old_inode_is_not_a_writer),
+#ifdef _WIN32
+        TEST(open_racing_unlink_finds_no_file),
+#endif
         TEST(waitset_needs_futex_waitv),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

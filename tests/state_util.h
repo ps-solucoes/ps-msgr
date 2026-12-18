@@ -23,6 +23,7 @@
 #include <process.h>
 #include <wchar.h>
 #include <windows.h>
+#include <winioctl.h>
 #else
 #include <fcntl.h>
 #include <ftw.h>
@@ -42,6 +43,9 @@ static char test_dir[512];
 #ifdef _WIN32
 
 #define SHARE_ALL (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+
+/* A file name outside every ANSI code page (UTF-8). */
+#define NON_ASCII_NAME "d\xc3\xadr-\xe6\x97\xa5\xe6\x9c\xac"
 
 /* A UTF-8 path as UTF-16, in one of a few rotating buffers. */
 static inline const wchar_t *wpath(const char *path)

@@ -375,8 +375,9 @@ static void crash_mid_publish(void **state)
     const char *tmp = chan_path(CHAN, ".state.tmp.AbC123");
     const char *other = chan_path(CHAN, ".state.tmp.AbC123.state");
     const char *short_ = chan_path(CHAN, ".state.tmp.abc");
-    const char *files[] = { tmp, other, short_ };
-    for (int i = 0; i < 3; ++i)
+    const char *dotted = chan_path(CHAN, ".state.tmp.a.lock"); /* six, with a dot */
+    const char *files[] = { tmp, other, short_, dotted };
+    for (int i = 0; i < 4; ++i)
         assert_int_equal(create_file(files[i]), 0);
 
     psmsgr_state_writer *w = NULL;
@@ -384,6 +385,7 @@ static void crash_mid_publish(void **state)
     assert_false(path_exists(tmp));
     assert_true(path_exists(other));
     assert_true(path_exists(short_));
+    assert_true(path_exists(dotted));
     assert_uint_equal(raw_slot_seq(CHAN, 1), seq); /* still unreadable until rewritten */
 
     uint32_t gen;
@@ -1507,11 +1509,257 @@ static void enospc_on_full_tmpfs(void **state)
 }
 #endif
 
+#ifdef _WIN32
+/* ---- Windows only (state-channel.md §9) ------------------------------------------ */
+
+/* A reader in another process, attached and mapped until it is killed. */
+static int child_map_reader(void)
+{
+    psmsgr_state_reader *r = open_reader(CHAN);
+    psmsgr_state_info info;
+    return r != NULL && psmsgr_state_peek(r, &info) == PSMSGR_OK ? 0 : 1;
+}
+
+/* §9.3: the replace and the deletes work while another process maps the
+ * file. */
+static void replace_and_unlink_while_mapped_elsewhere(void **state)
+{
+    psmsgr_state_writer *w = NULL;
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "old", NULL), PSMSGR_OK);
+    psmsgr_state_writer_close(w);
+    child old = child_start(child_map_reader);
+    assert_int_equal(child_result(&old), 0);
+
+    assert_rc(open_writer(CHAN, 16, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "new", NULL), PSMSGR_OK);
+    psmsgr_state_writer_close(w);
+    child cur = child_start(child_map_reader);
+    assert_int_equal(child_result(&cur), 0);
+    psmsgr_state_reader *r = open_reader(CHAN);
+    char buf[16];
+    psmsgr_state_info info;
+    assert_rc(read_str(r, buf, sizeof buf, &info), PSMSGR_OK);
+    assert_string_equal(buf, "new");
+
+    assert_rc(psmsgr_state_unlink(CHAN, test_dir), PSMSGR_OK);
+    assert_false(path_exists(data_path(CHAN)));
+    assert_false(path_exists(lock_path(CHAN)));
+    assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_NODATA);
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    psmsgr_state_writer_close(w);
+    psmsgr_state_reader_close(r);
+    assert_int_equal(child_kill(&cur), 0);
+    assert_int_equal(child_kill(&old), 0);
+}
+
+/* §9.1: a delete-pending name is missing to a reader, and a writer that
+ * needs it gives up after 1 s when the deleting handle stays open. */
+static void delete_pending_names(void **state)
+{
+    psmsgr_state_writer *w = NULL;
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "a", NULL), PSMSGR_OK);
+    psmsgr_state_writer_close(w);
+
+    const char *paths[] = { data_path(CHAN), lock_path(CHAN) };
+    for (int i = 0; i < 2; ++i) {
+        HANDLE h = open_raw(paths[i], DELETE);
+        assert_true(h != INVALID_HANDLE_VALUE);
+        assert_true(delete_handle(h));
+
+        psmsgr_state_reader *r = open_reader(CHAN);
+        psmsgr_state_info info;
+        if (i == 0)
+            assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_NODATA);
+        assert_int_equal(psmsgr_state_writer_alive(r), 0);
+        psmsgr_state_reader_close(r);
+
+        uint64_t start = psmsgr_now_ns();
+        errno = 0;
+        assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_E_SYS);
+        assert_int_equal(errno, EACCES);
+        uint64_t ms = elapsed_ms(start);
+        assert_true(ms >= 1000 && ms < 5000);
+
+        CloseHandle(h); /* the name goes */
+        assert_false(path_exists(paths[i]));
+        assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_OK);
+        assert_rc(publish_str(w, "a", NULL), PSMSGR_OK);
+        psmsgr_state_writer_close(w);
+    }
+}
+
+/* §9.2: liveness reads the locked byte, past the end of an empty file, and
+ * the lock goes soon after TerminateProcess. */
+static void writer_alive_on_empty_lock_file(void **state)
+{
+    psmsgr_state_reader *r = open_reader(CHAN);
+    assert_int_equal(create_file(lock_path(CHAN)), 0);
+    assert_int_equal(psmsgr_state_writer_alive(r), 0);
+
+    child c = child_start(child_open_writer);
+    assert_rc(child_result(&c), PSMSGR_OK);
+    assert_int_equal(file_size(lock_path(CHAN)), 0);
+    assert_int_equal(psmsgr_state_writer_alive(r), 1);
+
+    assert_true(TerminateProcess(c.process, 1));
+    assert_int_equal(WaitForSingleObject(c.process, INFINITE), WAIT_OBJECT_0);
+    uint64_t start = psmsgr_now_ns();
+    while (psmsgr_state_writer_alive(r) == 1 && elapsed_ms(start) < 1000)
+        Sleep(1);
+    assert_int_equal(psmsgr_state_writer_alive(r), 0);
+    assert_int_equal(child_kill(&c), 0);
+    psmsgr_state_reader_close(r);
+}
+
+/* A junction at `link` to the directory `target`. */
+static int make_junction(const char *target, const char *link)
+{
+    wchar_t sub[700], print[700];
+    swprintf(print, 700, L"%ls", wpath(target));
+    for (wchar_t *c = print; *c != L'\0'; ++c)
+        if (*c == L'/')
+            *c = L'\\'; /* \??\ paths are not normalized */
+    swprintf(sub, 700, L"\\??\\%ls", print);
+    size_t sub_n = wcslen(sub) * sizeof(wchar_t), print_n = wcslen(print) * sizeof(wchar_t);
+    struct {
+        DWORD tag;
+        WORD data_len, reserved;
+        WORD sub_off, sub_len, print_off, print_len;
+        wchar_t path[1400];
+    } rp = { .tag = IO_REPARSE_TAG_MOUNT_POINT,
+             .sub_len = (WORD)sub_n,
+             .print_off = (WORD)(sub_n + sizeof(wchar_t)),
+             .print_len = (WORD)print_n };
+    memcpy(rp.path, sub, sub_n + sizeof(wchar_t));
+    memcpy((char *)rp.path + rp.print_off, print, print_n + sizeof(wchar_t));
+    rp.data_len = (WORD)(4 * sizeof(WORD) + sub_n + print_n + 2 * sizeof(wchar_t));
+
+    if (make_dir(link) != 0)
+        return -1;
+    HANDLE h = open_raw(link, GENERIC_WRITE);
+    DWORD unused;
+    BOOL ok = h != INVALID_HANDLE_VALUE && DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, &rp,
+                                                           8 + rp.data_len, NULL, 0, &unused, NULL);
+    if (h != INVALID_HANDLE_VALUE)
+        CloseHandle(h);
+    return ok ? 0 : -1;
+}
+
+/* §9.1: a junction cannot be opened as a file, and is ELOOP like a link. */
+static void junctions_are_rejected(void **state)
+{
+    char target[600];
+    snprintf(target, sizeof target, "%s/target", test_dir);
+    assert_int_equal(make_dir(target), 0);
+
+    assert_int_equal(make_junction(target, data_path(CHAN)), 0);
+    psmsgr_state_writer *w = NULL;
+    errno = 0;
+    assert_rc(open_writer(CHAN, 8, 2, PSMSGR_STATE_RECREATE, &w), PSMSGR_E_SYS);
+    assert_int_equal(errno, ELOOP);
+    psmsgr_state_reader *r = open_reader(CHAN);
+    psmsgr_state_info info;
+    errno = 0;
+    assert_rc(psmsgr_state_peek(r, &info), PSMSGR_E_SYS);
+    assert_int_equal(errno, ELOOP);
+    psmsgr_state_reader_close(r);
+    assert_int_equal(remove_dir(data_path(CHAN)), 0);
+
+    assert_int_equal(remove_file(lock_path(CHAN)), 0);
+    assert_int_equal(make_junction(target, lock_path(CHAN)), 0);
+    errno = 0;
+    assert_rc(open_writer(CHAN, 8, 2, 0, &w), PSMSGR_E_SYS);
+    assert_int_equal(errno, ELOOP);
+    errno = 0;
+    assert_rc(psmsgr_state_unlink(CHAN, test_dir), PSMSGR_E_SYS);
+    assert_int_equal(errno, ELOOP);
+    assert_false(path_exists(data_path(CHAN)));
+    assert_true(path_exists(target));
+}
+
+/* §9.3: the data file is uncompressed whatever the directory would have a
+ * new file inherit. */
+static void data_file_uncompressed_in_compressed_dir(void **state)
+{
+    char dir[600], probe[700], data[700];
+    snprintf(dir, sizeof dir, "%s/packed", test_dir);
+    snprintf(probe, sizeof probe, "%s/probe", dir);
+    snprintf(data, sizeof data, "%s/psmsgr.%s.state", dir, CHAN);
+    assert_int_equal(make_dir(dir), 0);
+    HANDLE h = open_raw(dir, GENERIC_READ | GENERIC_WRITE);
+    assert_true(h != INVALID_HANDLE_VALUE);
+    USHORT format = COMPRESSION_FORMAT_DEFAULT;
+    DWORD unused;
+    BOOL ok =
+        DeviceIoControl(h, FSCTL_SET_COMPRESSION, &format, sizeof format, NULL, 0, &unused, NULL);
+    DWORD e = GetLastError();
+    CloseHandle(h);
+    if (!ok && (e == ERROR_INVALID_FUNCTION || e == ERROR_NOT_SUPPORTED)) {
+        print_message("this volume has no compression\n");
+        skip();
+    }
+    assert_true(ok);
+    assert_int_equal(create_file(probe), 0);
+    assert_true(GetFileAttributesW(wpath(probe)) & FILE_ATTRIBUTE_COMPRESSED);
+
+    psmsgr_state_options o = make_opts(4096, 2, 0);
+    o.dir = dir;
+    psmsgr_state_writer *w = NULL;
+    assert_rc(psmsgr_state_writer_open(CHAN, &o, &w), PSMSGR_OK);
+    DWORD a = GetFileAttributesW(wpath(data));
+    assert_true(a != INVALID_FILE_ATTRIBUTES);
+    assert_false(a & FILE_ATTRIBUTE_COMPRESSED);
+    psmsgr_state_writer_close(w);
+}
+
+/* §9.1: PSMSGR_DIR is read as UTF-16, so a directory outside the ANSI code
+ * page names the same files as when given as UTF-8. */
+static void env_dir_outside_the_code_page(void **state)
+{
+    char dir[600], data[700];
+    snprintf(dir, sizeof dir, "%s/%s", test_dir, NON_ASCII_NAME);
+    snprintf(data, sizeof data, "%s/psmsgr.%s.state", dir, CHAN);
+    assert_int_equal(make_dir(dir), 0);
+    set_env("PSMSGR_DIR", dir);
+
+    psmsgr_state_options from_env = make_opts(8, 2, 0), given = from_env;
+    from_env.dir = NULL;
+    given.dir = dir;
+    psmsgr_state_writer *w = NULL;
+    psmsgr_state_reader *r_env = NULL, *r_given = NULL;
+    assert_rc(psmsgr_state_reader_open(CHAN, NULL, &r_env), PSMSGR_OK);
+    assert_rc(psmsgr_state_reader_open(CHAN, dir, &r_given), PSMSGR_OK);
+    char buf[16];
+    psmsgr_state_info info;
+
+    assert_rc(psmsgr_state_writer_open(CHAN, &from_env, &w), PSMSGR_OK);
+    assert_true(path_exists(data));
+    assert_rc(publish_str(w, "env", NULL), PSMSGR_OK);
+    assert_rc(read_str(r_given, buf, sizeof buf, &info), PSMSGR_OK);
+    assert_string_equal(buf, "env");
+    psmsgr_state_writer_close(w);
+
+    assert_rc(psmsgr_state_writer_open(CHAN, &given, &w), PSMSGR_OK);
+    assert_rc(publish_str(w, "utf8", NULL), PSMSGR_OK);
+    assert_rc(read_str(r_env, buf, sizeof buf, &info), PSMSGR_OK);
+    assert_string_equal(buf, "utf8");
+    psmsgr_state_writer_close(w);
+    psmsgr_state_reader_close(r_given);
+    psmsgr_state_reader_close(r_env);
+    unset_env("PSMSGR_DIR");
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static const child_entry children[] = {
         CHILD_ENTRY(child_open_writer),
         CHILD_ENTRY(child_crash_mid_publish),
+#ifdef _WIN32
+        CHILD_ENTRY(child_map_reader),
+#endif
     };
     child_dispatch(argc, argv, children, sizeof children / sizeof *children);
 
@@ -1521,6 +1769,14 @@ int main(int argc, char **argv)
         TEST(crash_mid_publish),
         TEST(enospc_on_full_tmpfs),
         TEST(recreate_with_two_fds),
+#ifdef _WIN32
+        TEST(replace_and_unlink_while_mapped_elsewhere),
+        TEST(delete_pending_names),
+        TEST(writer_alive_on_empty_lock_file),
+        TEST(junctions_are_rejected),
+        TEST(data_file_uncompressed_in_compressed_dir),
+        TEST(env_dir_outside_the_code_page),
+#endif
 
         TEST(names_are_validated),
         TEST(options_defaults_and_limits),

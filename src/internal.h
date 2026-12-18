@@ -57,6 +57,12 @@ extern bool psmi_test_skip_seq_recheck;
 /* Makes futex_waitv fail with ENOSYS, as on a kernel older than 5.16. */
 extern bool psmi_test_waitv_enosys;
 
+#ifdef _WIN32
+/* Called in psmi_unlink between setting a file's deletion and closing the
+ * handle that set it: the name is delete-pending meanwhile (§9.3). */
+extern void (*psmi_test_delete_set)(void);
+#endif
+
 /* Sets the generation the writer's next publish will carry (must not be 0). */
 void psmi_writer_set_generation(psmsgr_state_writer *w, uint32_t next);
 
