@@ -272,12 +272,42 @@ set(CPACK_COMPONENT_TOOLS_DEPENDS runtime)
 # Lets dpkg-shlibdeps find the not yet installed libpsmsgr.so.1 that the
 # tools link; the dependency on it is the component dependency above.
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${CMAKE_CURRENT_BINARY_DIR}")
-foreach(comp IN LISTS CPACK_COMPONENTS_ALL)
-    string(TOUPPER ${comp} COMP)
-    install(FILES cmake/debian-copyright RENAME copyright
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${CPACK_DEBIAN_${COMP}_PACKAGE_NAME}
-        COMPONENT ${comp})
-endforeach()
+if(WIN32)
+    # The Windows zip (build-and-test.md, Windows): every component in one
+    # archive, its paths at the top, the copyright file once. The post-build
+    # script checks the zip as it ships.
+    set(CPACK_GENERATOR ZIP)
+    set(CPACK_PACKAGE_FILE_NAME psmsgr-${PROJECT_VERSION}-win-x64)
+    set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+    install(FILES cmake/debian-copyright RENAME copyright DESTINATION . COMPONENT runtime)
+    set(CPACK_POST_BUILD_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckWinZip.cmake")
+    set(CPACK_PSMSGR_CMAKE "${CMAKE_COMMAND}")
+    set(CPACK_PSMSGR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    set(CPACK_PSMSGR_MAP "${_psmsgr_map}")
+    set(CPACK_PSMSGR_VERSION "${PROJECT_VERSION}")
+    set(CPACK_PSMSGR_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
+    set(CPACK_PSMSGR_READOBJ "${PSMSGR_READOBJ}")
+    # A zip entry's time is local time with no zone, which PowerShell's
+    # Expand-Archive reads as the user's local time: packed at UTC, it is up
+    # to 12 hours ahead west of UTC, and a build that uses the files sees them
+    # newer than its own outputs. The entries carry the day before the
+    # commit's time, in the past in every zone.
+    execute_process(COMMAND git log -1 --format=%ct
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _psmsgr_commit_time OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _psmsgr_git_rc ERROR_QUIET)
+    if(_psmsgr_git_rc EQUAL 0 AND _psmsgr_commit_time MATCHES "^[0-9]+$")
+        math(EXPR CPACK_PSMSGR_EPOCH "${_psmsgr_commit_time} - 86400")
+    endif()
+    set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CPackWinZip.cmake")
+else()
+    foreach(comp IN LISTS CPACK_COMPONENTS_ALL)
+        string(TOUPPER ${comp} COMP)
+        install(FILES cmake/debian-copyright RENAME copyright
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${CPACK_DEBIAN_${COMP}_PACKAGE_NAME}
+            COMPONENT ${comp})
+    endforeach()
+endif()
 include(CPack)
 
 # ---- tests ------------------------------------------------------------------
