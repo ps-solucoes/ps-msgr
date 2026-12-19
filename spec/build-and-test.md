@@ -125,7 +125,8 @@ the same image.
 | `win-dev`, `win-release` | win-x64 | On a Windows host, not in the container; see *Windows*. |
 
 Each preset also has a workflow preset (configure → build → test, plus
-package for the release presets), so one command reproduces a CI job:
+package for the release presets and `mingw-x64`), so one command
+reproduces a CI job:
 `cmake --workflow --preset dev`. `docker/run.sh` runs it in the build
 container. All presets set `PSMSGR_WERROR=ON`; the option defaults to `OFF`
 for people building from source with other compilers.
@@ -223,7 +224,8 @@ the library get correct package dependencies.
   trixie container, produces `libpsmsgr1`, `libpsmsgr-dev` and
   `psmsgr-tools`, each with its `/usr/share/doc/<package>/copyright`
   (machine-readable format, Apache-2.0). A plain `cmake --install`
-  installs these three files too. The `release` preset's package is
+  installs these three files too (on Linux; the Windows zip has one
+  `copyright` at its top). The `release` preset's package is
   native: amd64 on x86-64, arm64 on AArch64.
   Installing the `.deb` is the supported deployment path on the BBB and
   on arm64 boxes.
@@ -724,5 +726,10 @@ not build the library; it builds one test caller, the static-CRT one of the
 - **Release zip:** `psmsgr-<version>-win-x64.zip` holds
   `bin/psmsgr-1.dll`, `bin/psmsgr-dump.exe`, the libraries of *Build
   outputs* under `lib/`, `include/psmsgr/`, `lib/cmake/psmsgr/`,
-  `lib/pkgconfig/psmsgr.pc` and the copyright file. The `.nupkg` carries
-  the same `psmsgr-1.dll` (bindings.md).
+  `lib/pkgconfig/psmsgr.pc` and the copyright file, `copyright`, at its
+  top, with no directory around them. It is CPack's ZIP package of the
+  `mingw-x64` preset (one archive of every component), with the DLL and
+  the tool stripped by llvm-mingw's `llvm-strip`. Its post-build script,
+  `cmake/CheckWinZip.cmake`, fails the package unless the zip holds
+  exactly these files and its DLL, as stripped, passes the PE ABI check.
+  The `.nupkg` carries the same `psmsgr-1.dll` (bindings.md).

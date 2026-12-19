@@ -51,6 +51,14 @@ jobs:
           path: build/${{ matrix.preset }}/*.deb
           if-no-files-found: error
 
+      - name: Upload the Windows zip
+        if: matrix.preset == 'mingw-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: zip-win-x64
+          path: build/mingw-x64/*.zip
+          if-no-files-found: error
+
   # The Windows host presets (spec/build-and-test.md, Windows), with the
   # Windows-hosted build of the llvm-mingw release the container uses.
   windows:
