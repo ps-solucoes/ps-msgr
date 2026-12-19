@@ -731,5 +731,11 @@ not build the library; it builds one test caller, the static-CRT one of the
   `mingw-x64` preset (one archive of every component), with the DLL and
   the tool stripped by llvm-mingw's `llvm-strip`. Its post-build script,
   `cmake/CheckWinZip.cmake`, fails the package unless the zip holds
-  exactly these files and its DLL, as stripped, passes the PE ABI check.
+  exactly these files, the DLL and the tool are x64 PE files with no
+  symbol table and no debug sections, and the DLL passes the PE ABI
+  check. A zip entry's time has no zone, and PowerShell's `Expand-Archive`
+  reads it as local time, so the entries carry the day before the last
+  commit's time (`SOURCE_DATE_EPOCH`, unless the environment sets it): in
+  the past in every zone, where the packing time would be up to 12 hours
+  ahead west of UTC and newer than a consumer's build outputs.
   The `.nupkg` carries the same `psmsgr-1.dll` (bindings.md).

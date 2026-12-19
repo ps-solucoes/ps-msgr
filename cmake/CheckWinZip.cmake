@@ -2,8 +2,9 @@
 #
 # CPack post-build script of the Windows zip (spec/build-and-test.md,
 # Windows, Release zip): the zip is psmsgr-<version>-win-x64.zip, it holds
-# exactly the files the spec lists, and its DLL, stripped as it ships, passes
-# the PE ABI check (CheckAbiPe.cmake). A failure fails cpack.
+# exactly the files the spec lists, its DLL and tool are stripped x64 PE
+# files, and its DLL, as it ships, passes the PE ABI check (CheckAbiPe.cmake).
+# A failure fails cpack.
 # CPack passes the CPACK_PSMSGR_* variables from CMakeLists.txt.
 
 cmake_minimum_required(VERSION 3.25)
@@ -45,6 +46,22 @@ if(NOT _got STREQUAL _want)
     message(FATAL_ERROR "CheckWinZip: ${_name} holds\n  ${_got_s}\nexpected\n  ${_want_s}")
 endif()
 
+# Both programs are x64 PE files, stripped: no symbol table, no DWARF. A
+# strip that fails does not fail the install, and leaves both.
+foreach(_pe bin/psmsgr-${_major}.dll bin/psmsgr-dump.exe)
+    execute_process(COMMAND "${CPACK_PSMSGR_READOBJ}" --file-headers --sections "${_dir}/${_pe}"
+        OUTPUT_VARIABLE _h RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "CheckWinZip: ${_pe} is not a PE file: ${_err}")
+    endif()
+    if(NOT _h MATCHES "Machine: IMAGE_FILE_MACHINE_AMD64")
+        message(FATAL_ERROR "CheckWinZip: ${_pe} is not x64")
+    endif()
+    if(NOT _h MATCHES "SymbolCount: 0\n" OR _h MATCHES "Name: \\.debug")
+        message(FATAL_ERROR "CheckWinZip: ${_pe} is not stripped")
+    endif()
+endforeach()
+
 execute_process(
     COMMAND "${CPACK_PSMSGR_CMAKE}"
         "-DLIB=${_dir}/bin/psmsgr-${_major}.dll"
@@ -58,4 +75,4 @@ if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "CheckWinZip: the PE ABI check failed on the DLL in ${_name}")
 endif()
 list(LENGTH _got _count)
-message(STATUS "CheckWinZip: ${_name}: ${_count} files, PE ABI check passed")
+message(STATUS "CheckWinZip: ${_name}: ${_count} files, stripped, PE ABI check passed")

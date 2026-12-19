@@ -287,6 +287,19 @@ if(WIN32)
     set(CPACK_PSMSGR_VERSION "${PROJECT_VERSION}")
     set(CPACK_PSMSGR_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
     set(CPACK_PSMSGR_READOBJ "${PSMSGR_READOBJ}")
+    # A zip entry's time is local time with no zone, which PowerShell's
+    # Expand-Archive reads as the user's local time: packed at UTC, it is up
+    # to 12 hours ahead west of UTC, and a build that uses the files sees them
+    # newer than its own outputs. The entries carry the day before the
+    # commit's time, in the past in every zone.
+    execute_process(COMMAND git log -1 --format=%ct
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _psmsgr_commit_time OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _psmsgr_git_rc ERROR_QUIET)
+    if(_psmsgr_git_rc EQUAL 0 AND _psmsgr_commit_time MATCHES "^[0-9]+$")
+        math(EXPR CPACK_PSMSGR_EPOCH "${_psmsgr_commit_time} - 86400")
+    endif()
+    set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CPackWinZip.cmake")
 else()
     foreach(comp IN LISTS CPACK_COMPONENTS_ALL)
         string(TOUPPER ${comp} COMP)
