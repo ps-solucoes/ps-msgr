@@ -80,7 +80,8 @@ check() {
     dotnet publish PsMsgr.AotSmoke -c Release -r "$rid" -p:PsMsgrFramework="$1" -o "$2"
     "$2/PsMsgr.AotSmoke"
     dotnet "$jit"
-    # The smoke app changes its working directory after the first call.
+    # The smoke app changes its working directory after the first call. Only Windows can
+    # fail here: glibc finds the library it loaded under the same relative name.
     (cd "$build" && PSMSGR_LIBRARY=$relative dotnet "$jit")
     load_error "$missing" "$missing_reason" "$2/PsMsgr.AotSmoke"
     load_error "$missing" "$missing_reason" dotnet "$jit"

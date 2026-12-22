@@ -311,10 +311,12 @@ Rules that keep it that way:
   the assembly does not look where the runtime puts a package's native files
   (`runtimes/win-x64/native`, or a single-file app's extraction directory).
   The first load is kept and serves every function: the JIT asks the
-  resolver for each one at its first call, and loading a relative path again
-  would follow a change of the working directory. `$PSMSGR_LIBRARY` wins over
-  a `libpsmsgr.so.1` in the application's directory, which in the
-  `netstandard2.1` build wins over the variable. An assembly has one resolver:
+  resolver for each one at its first call, and on Windows loading a relative
+  path again would follow a change of the working directory (glibc returns the
+  copy it loaded under that name). `$PSMSGR_LIBRARY` wins over a
+  `libpsmsgr.so.1` in the application's directory. In the `netstandard2.1`
+  build that copy wins, once the variable's own library has loaded: a missing
+  one still fails the first call. An assembly has one resolver:
   an app that sets its own on `PsMsgr` gets an `InvalidOperationException`,
   from its call or, if that came first, as the inner exception of the
   binding's `TypeInitializationException`.

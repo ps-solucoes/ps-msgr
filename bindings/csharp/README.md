@@ -116,7 +116,7 @@ publishing for the BeagleBone Black.
 
 ## Windows
 
-Windows 11 24H2 or Windows Server 2025, x64, in .NET 10+ apps.
+Windows 11 24H2 and later, or Windows Server 2025, x64, in .NET 10+ apps.
 
 - **The channel directory is required:** `StateOptions.Directory` and the
   `directory` argument, or `PSMSGR_DIR`. Without one, opening fails with
@@ -124,7 +124,8 @@ Windows 11 24H2 or Windows Server 2025, x64, in .NET 10+ apps.
 - **Empty it at every boot, before any process opens a channel.** Channels
   are ordinary files there and survive a reboot, and after a power loss one
   can hold a torn value that passes every check.
-- Access control is the directory's ACL; `StateOptions.Mode` is ignored.
+- Access control is the directory's ACL; `StateOptions.Mode` is validated,
+  then ignored.
 - After a crash, the writer lock can stay held for a few seconds: retry
   `WriterExists` when restarting a writer.
 

@@ -20,8 +20,8 @@ public sealed class StateOptions
     /// <summary>Application tag that readers check with <see cref="StateReader.Describe"/>.</summary>
     public uint PayloadType { get; set; }
 
-    /// <summary>File mode of the channel files; the default is 0644. Ignored on Windows,
-    /// where the files inherit the directory's access control list.</summary>
+    /// <summary>File mode of the channel files; the default is 0644. Validated, then ignored on
+    /// Windows, where the files inherit the directory's access control list.</summary>
     public uint Mode { get; set; } = 0x1A4;
 
     /// <summary>Replace an existing channel of another geometry instead of failing with
