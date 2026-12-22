@@ -72,6 +72,10 @@ jobs:
       - name: Debian packages (armhf)
         run: docker/run.sh cmake --workflow --preset armhf-release
 
+      # Before the C# check (spec/build-and-test.md, Releases).
+      - name: Windows zip
+        run: docker/run.sh cmake --workflow --preset mingw-x64
+
       - name: NuGet package
         run: docker/run.sh bindings/csharp/check.sh
 
@@ -100,4 +104,5 @@ jobs:
           gh release create "$TAG" --verify-tag --title "$TAG" \
               --notes-file "$RUNNER_TEMP/notes.md" \
               build/release/*.deb build/arm64/*.deb build/armhf-release/*.deb \
+              build/mingw-x64/*.zip \
               build/release/csharp/nupkg/*.nupkg build/release/python/*.whl

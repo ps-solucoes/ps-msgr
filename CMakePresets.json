@@ -132,7 +132,8 @@
   ],
   "packagePresets": [
     { "name": "release", "configurePreset": "release", "generators": [ "DEB" ] },
-    { "name": "armhf-release", "configurePreset": "armhf-release", "generators": [ "DEB" ] }
+    { "name": "armhf-release", "configurePreset": "armhf-release", "generators": [ "DEB" ] },
+    { "name": "mingw-x64", "configurePreset": "mingw-x64", "generators": [ "ZIP" ] }
   ],
   "workflowPresets": [
     {
@@ -190,7 +191,8 @@
       "steps": [
         { "type": "configure", "name": "mingw-x64" },
         { "type": "build", "name": "mingw-x64" },
-        { "type": "test", "name": "mingw-x64" }
+        { "type": "test", "name": "mingw-x64" },
+        { "type": "package", "name": "mingw-x64" }
       ]
     },
     {
