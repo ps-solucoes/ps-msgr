@@ -15,11 +15,14 @@ writer to many readers through a shared-memory file in `/dev/shm`:
 - Readers can start before the writer.
 
 Status: the C library with state channels, `psmsgr-dump`, `psmsgr-bench`,
-the Python binding and the C# binding are implemented and tested with the
-CI presets in the build container (x86-64, armhf under qemu); the CI
-workflow, which adds arm64, has not run for this release. Releases ship
-`.deb` packages for amd64, arm64 and armhf (Debian trixie). On a BeagleBone
-Black, the C library passed the torture test and was benchmarked
+the Python binding and the C# binding are implemented and tested with the CI
+presets in the build container (x86-64, armhf under qemu); the CI workflow,
+which adds arm64, has not run for this release. Releases ship `.deb`
+packages for amd64, arm64 and armhf (Debian trixie). The C library,
+`psmsgr-dump` and the C# binding also run on Windows (11 24H2 and later,
+Server 2025, x64); releases ship a zip, and the C# package carries the DLL.
+On a BeagleBone Black, the C library passed the torture test and was
+benchmarked
 ([`bench/results/2026-09-25-bbb-adea019/`](bench/results/2026-09-25-bbb-adea019/)),
 and the bindings, the interop suite and the examples ran, with one
 timing-sensitive interop test failing
@@ -59,7 +62,8 @@ docker/run.sh bindings/go/check.sh                     # Go binding, after the r
 docker/run.sh examples/check.sh                        # examples, after the release preset
 ```
 
-Presets: `dev`, `dev-clang`, `tsan`, `release`, `armhf` and `armhf-release`.
+Presets: `dev`, `dev-clang`, `tsan`, `release`, `armhf`, `armhf-release` and
+`mingw-x64` (the Windows zip); on a Windows host, `win-dev` and `win-release`.
 See [`spec/build-and-test.md`](spec/build-and-test.md).
 
 License: Apache-2.0.

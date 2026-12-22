@@ -9,16 +9,21 @@
     <PackageId>PsMsgr</PackageId>
     <Version>1.1.2</Version>
     <Authors>PS Soluções</Authors>
-    <Description>P/Invoke binding of libpsmsgr: inter-process state exchange over shared memory. Needs libpsmsgr.so.1 (Linux).</Description>
+    <Description>P/Invoke binding of libpsmsgr: inter-process state exchange over shared memory. Includes the library for Windows x64 (.NET 10 and later); on Linux it needs libpsmsgr.so.1 installed.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/ps-solucoes/ps-msgr</PackageProjectUrl>
-    <PackageTags>ipc;shared-memory;pubsub;linux;embedded</PackageTags>
+    <PackageTags>ipc;shared-memory;pubsub;linux;windows;embedded</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="PsMsgr.Tests" />
+  </ItemGroup>
+
+  <!-- The release zip's psmsgr-1.dll, from check.sh: Windows has no system copy. -->
+  <ItemGroup Condition="'$(PsMsgrWindowsLibrary)' != ''">
+    <None Include="$(PsMsgrWindowsLibrary)" Pack="true" PackagePath="runtimes/win-x64/native/" Visible="false" />
   </ItemGroup>
 
 </Project>

@@ -264,8 +264,8 @@ Rules that keep it that way:
   the device. `PSMSGR_LIBRARY` then has no effect in a `net10.0` app: a direct
   call never asks the resolver below. The `netstandard2.1` build still loads
   the file it names, and fails if it cannot. On Windows this is not
-  supported: `psmsgr-1.dll` ships next to the executable, which publishing
-  does from the NuGet package.
+  supported: `psmsgr-1.dll` ships with the application, which publishing does
+  from the NuGet package.
 
 ### Native interop
 

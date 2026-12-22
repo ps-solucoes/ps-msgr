@@ -27,7 +27,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../PsMsgr/PsMsgr.csproj" SetTargetFramework="TargetFramework=$(PsMsgrFramework)" />
+    <ProjectReference Condition="'$(PsMsgrPackage)' == ''" Include="../PsMsgr/PsMsgr.csproj" SetTargetFramework="TargetFramework=$(PsMsgrFramework)" />
+    <!-- The package of that version instead of the project. -->
+    <PackageReference Condition="'$(PsMsgrPackage)' != ''" Include="PsMsgr" VersionOverride="[$(PsMsgrPackage)]" />
   </ItemGroup>
 
 </Project>
