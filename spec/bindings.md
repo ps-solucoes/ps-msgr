@@ -306,9 +306,12 @@ Rules that keep it that way:
   constructor of the `net10.0` build's interop class registers a
   `NativeLibrary.SetDllImportResolver` for `libpsmsgr.so.1`,
   which loads `$PSMSGR_LIBRARY` if set, else `psmsgr-1.dll` on Windows,
-  else leaves the default search to the runtime. `NativeLibrary` isn't
-  available on `netstandard2.1`, which runs on Linux only: there the static
-  constructor of the interop class calls
+  else leaves the default search to the runtime. On Windows it loads by name
+  with `NativeLibrary.Load(name, assembly, searchPath)`: the overload without
+  the assembly does not look where the runtime puts a package's native files
+  (`runtimes/win-x64/native`, or a single-file app's extraction directory).
+  `NativeLibrary` isn't available on `netstandard2.1`, which runs on Linux
+  only: there the static constructor of the interop class calls
   `dlopen($PSMSGR_LIBRARY, RTLD_NOW | RTLD_GLOBAL)` through
   `[DllImport("libdl.so.2")]` when the variable is set. glibc reuses an
   already-loaded library whose SONAME matches a later `dlopen` of that name,
