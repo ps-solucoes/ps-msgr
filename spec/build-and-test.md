@@ -529,7 +529,7 @@ works with any reader. `examples/check.sh [build-dir]` (default
 | armhf cross build + tests under `qemu-arm` | Target ABI (32-bit atomics, alignment, 64-bit `time_t`) plus the `libatomic` check. |
 | Go (x86-64) | `release` preset, and the `armhf-release` library (configure and build only), then `bindings/go/check.sh`: gofmt, go vet, the tests (dynamic, `-race`, static) and the tests for `linux/arm` under `qemu-arm`. |
 | Python (x86-64) | `release` preset, then `bindings/python/check.sh`: binding tests against the installed wheel, and ruff. |
-| C# (x86-64) | `release` preset, then `bindings/csharp/check.sh`: binding tests on .NET LTS, `dotnet format`, the Native AOT smoke below. Its `.nupkg` has no `psmsgr-1.dll` and is not kept; the Windows job packs the one that is kept. |
+| C# (x86-64) | `release` preset, then `bindings/csharp/check.sh`: binding tests on .NET LTS, `dotnet format`, the Native AOT smoke below. It also runs the `mingw-x64` preset and gives the check its zip, with the command of the release workflow. Its `.nupkg` is not kept; the Windows job packs the one that is kept. |
 | Interop (x86-64) | `release` preset, then `interop/check.sh`: the cross-language suite with the C agent, the Python agent on the installed wheel and the C# agent published with Native AOT for linux-x64, then ruff and `dotnet format`. Then `examples/check.sh` (see *Examples*). |
 | C# Native AOT (in the C# job) | `dotnet publish` of `PsMsgr.AotSmoke` (`PublishAot=true`) with `TrimmerSingleWarn=false` (per-warning detail for library code) and IL2xxx/IL3xxx as errors (`TreatWarningsAsErrors`). Publish-time analysis only covers code the app reaches, so the smoke app MUST call every public API, including the generic helpers with a sample struct. Builds for linux-x64 and runs it, with each build of the library. |
 | CPack | Build the `.deb` for armhf, amd64 and arm64 (in the AArch64 job), each kept as an artifact. |
@@ -729,20 +729,20 @@ not build the library; it builds one test caller, the static-CRT one of the
   - Leftover cleanup (5.1 step 3) also leaves
     `psmsgr.<name>.state.tmp.a.lock` alone, on Linux too.
 - **C#:** the C# check on Windows (`bindings/csharp/check.sh`, by default on
-  `build/win-release`) builds and tests the `net10.0` build
-  against `psmsgr-1.dll` (with `PSMSGR_LIBRARY`, as on Linux), publishes
-  `PsMsgr.AotSmoke` with Native AOT for `win-x64` and runs it, and checks the
-  readable failure for a missing library. Formatting is checked
-  on Linux only. The tests skip what Windows does not have: signals, waitsets
+  `build/win-release`) builds and tests the `net10.0` build against
+  `psmsgr-1.dll` (with `PSMSGR_LIBRARY`, as on Linux), publishes
+  `PsMsgr.AotSmoke` with Native AOT for `win-x64` and runs it, and checks
+  the readable failure for a missing library. Formatting is checked on Linux
+  only. The tests skip what Windows does not have: signals, waitsets
   (`WaitAsync` runs on its fallback, bindings.md) and file modes. Given the
   zip (in CI, the `mingw-x64` job's artifact), the check then packs the
   `.nupkg` that CI keeps and runs `PsMsgr.AotSmoke` from it (see *C#*): with
-  `dotnet run`, with Native AOT, and as a self-contained single file, with
-  the DLL beside it and with the DLL inside it
-  (`IncludeNativeLibrariesForSelfExtract`). Native AOT on Windows also needs the MSVC linker and the
-  Windows SDK (the Visual Studio "Desktop development with C++" workload),
-  which the runner image has and a Windows build host needs; the C library
-  is not built with them.
+  `dotnet run`, self-contained, with Native AOT, and as a self-contained
+  single file, with the DLL beside it and with the DLL inside it
+  (`IncludeNativeLibrariesForSelfExtract`). Native AOT on Windows also needs
+  the MSVC linker and the Windows SDK (the Visual Studio "Desktop
+  development with C++" workload), which the runner image has and a Windows
+  build host needs; the C library is not built with them.
 - **Not on Windows yet:** the Python and Go bindings, `interop/`,
   `examples/` and `psmsgr-bench`.
 - **Release zip:** `psmsgr-<version>-win-x64.zip` holds

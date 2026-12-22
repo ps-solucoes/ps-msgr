@@ -19,8 +19,8 @@ as described in [`spec/README.md`](spec/README.md).
   static library, and the CMake and pkg-config files.
 - `PsMsgr`: a `net10.0` build next to the `netstandard2.1` one, for Linux and
   Windows. The package carries `psmsgr-1.dll`, which building or publishing
-  for `win-x64` puts beside the application. On Windows each pending
-  `WaitAsync` uses a thread.
+  for `win-x64` adds to the application. On Windows each pending `WaitAsync`
+  uses a thread.
 
 ### Changed
 

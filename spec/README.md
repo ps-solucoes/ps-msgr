@@ -24,8 +24,7 @@ RFC 2119. Sections marked *non-normative* are guidance only.
   still on older images get reflashed.
 - The same, between processes on one **Windows** host: Windows 11 24H2 and
   later, and Windows Server 2025, on x64 (state-channel.md §9). Same file
-  format and API; the waitset is not available there yet. *Specified, not
-  implemented yet.*
+  format and API; the waitset is not available there yet.
 - One implementation of everything concurrency-sensitive, in C
   (`libpsmsgr`). The Python and C# packages are thin bindings over it; they
   MUST NOT reimplement the shared-memory protocol.

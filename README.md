@@ -62,7 +62,8 @@ docker/run.sh bindings/go/check.sh                     # Go binding, after the r
 docker/run.sh examples/check.sh                        # examples, after the release preset
 ```
 
-Presets: `dev`, `dev-clang`, `tsan`, `release`, `armhf` and `armhf-release`.
+Presets: `dev`, `dev-clang`, `tsan`, `release`, `armhf`, `armhf-release` and
+`mingw-x64` (the Windows zip); on a Windows host, `win-dev` and `win-release`.
 See [`spec/build-and-test.md`](spec/build-and-test.md).
 
 License: Apache-2.0.

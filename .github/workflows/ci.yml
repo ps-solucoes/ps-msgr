@@ -187,8 +187,14 @@ jobs:
       - name: Build the library (release)
         run: docker/run.sh cmake --workflow --preset release
 
-      - name: Build, xUnit, dotnet format, Native AOT smoke, pack
-        run: docker/run.sh bindings/csharp/check.sh
+      - name: Windows zip
+        run: docker/run.sh cmake --workflow --preset mingw-x64
+
+      # The same command as in release.yml, which runs only once the tag is public.
+      - name: Build, xUnit, dotnet format, Native AOT smoke, package
+        run: >-
+          docker/run.sh bindings/csharp/check.sh build/release
+          build/mingw-x64/psmsgr-*-win-x64.zip
 
   go:
     name: go

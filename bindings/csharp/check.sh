@@ -33,6 +33,7 @@ case $(uname -s) in
         ;;
 esac
 repo=${here%/bindings/csharp}
+[ $# -le 2 ] || { echo "check.sh: too many arguments (more than one zip?): $*" >&2; exit 1; }
 build=$(cd "${1:-$repo/build/$preset}" && pwd -P)
 zip=
 if [ $# -ge 2 ]; then
@@ -120,6 +121,7 @@ pack() {
 
 # The smoke app as an application of the package: outside the tree, with a NuGet cache of
 # its own, so that nothing but the package can give it the library.
+# shellcheck disable=SC2086  # $self_contained is several arguments
 consume() {
     PsMsgrPackage=$(dotnet msbuild PsMsgr -getProperty:Version)
     export PsMsgrPackage
@@ -130,24 +132,22 @@ consume() {
     cp PsMsgr.AotSmoke/*.cs PsMsgr.AotSmoke/*.csproj Directory.*.props global.json nuget.config "$tmp/app/"
     cd "$tmp/app"
     self_contained="-c Release -r win-x64 --self-contained -p:PublishAot=false"
-    # shellcheck disable=SC2086  # $self_contained is several arguments
-    if [ "$windows" ]; then
-        dotnet run -c Release
-        dotnet publish -c Release -r win-x64 -o "$tmp/app-aot"
-        dotnet publish $self_contained -p:PublishSingleFile=true -o "$tmp/app-single"
-        dotnet publish $self_contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
-            -o "$tmp/app-extract"
-        same_dll "$tmp/app-aot/psmsgr-1.dll"
-        same_dll "$tmp/app-single/psmsgr-1.dll"
-        [ ! -e "$tmp/app-extract/psmsgr-1.dll" ] || { echo "check.sh: psmsgr-1.dll is not in the single file" >&2; exit 1; }
-        "$tmp/app-aot/PsMsgr.AotSmoke"
-        "$tmp/app-single/PsMsgr.AotSmoke"
-        # The directory must exist: .NET does not create it from a path with slashes.
-        DOTNET_BUNDLE_EXTRACT_BASE_DIR="$tmp/extract" "$tmp/app-extract/PsMsgr.AotSmoke"
-    else
-        dotnet publish $self_contained -o "$tmp/app-win"
-        same_dll "$tmp/app-win/psmsgr-1.dll"
-    fi
+    dotnet publish $self_contained -o "$tmp/app-jit"
+    same_dll "$tmp/app-jit/psmsgr-1.dll"
+    [ "$windows" ] || return 0
+    dotnet publish -c Release -r win-x64 -o "$tmp/app-aot"
+    dotnet publish $self_contained -p:PublishSingleFile=true -o "$tmp/app-single"
+    dotnet publish $self_contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+        -o "$tmp/app-extract"
+    same_dll "$tmp/app-aot/psmsgr-1.dll"
+    same_dll "$tmp/app-single/psmsgr-1.dll"
+    [ ! -e "$tmp/app-extract/psmsgr-1.dll" ] || { echo "check.sh: psmsgr-1.dll is not in the single file" >&2; exit 1; }
+    dotnet run -c Release
+    "$tmp/app-jit/PsMsgr.AotSmoke"
+    "$tmp/app-aot/PsMsgr.AotSmoke"
+    "$tmp/app-single/PsMsgr.AotSmoke"
+    # The directory must exist: .NET does not create it from a path with slashes.
+    DOTNET_BUNDLE_EXTRACT_BASE_DIR="$tmp/extract" "$tmp/app-extract/PsMsgr.AotSmoke"
 }
 
 cd "$here"

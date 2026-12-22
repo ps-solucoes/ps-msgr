@@ -20,8 +20,10 @@ source.
 
 The binding needs the C library:
 
-- **Windows:** the package carries it, `psmsgr-1.dll`. Building or publishing
-  for `win-x64` puts it beside the executable, also when publishing on Linux.
+- **Windows** (.NET 10+ apps): the package carries it, `psmsgr-1.dll`.
+  Building or publishing for `win-x64` puts it beside the executable, also
+  when publishing on Linux, or inside a single file published with
+  `IncludeNativeLibrariesForSelfExtract`.
 - **Linux:** install the `libpsmsgr1` package on the target
   (`libpsmsgr.so.1`).
 
