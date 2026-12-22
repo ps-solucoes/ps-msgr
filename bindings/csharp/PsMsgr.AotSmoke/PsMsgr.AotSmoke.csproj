@@ -15,8 +15,19 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <!-- -p:PsMsgrStaticLibrary=<libpsmsgr.a>: linked into the executable (spec/bindings.md,
+       Static linking), in directories of its own so that the two variants don't mix. -->
+  <PropertyGroup Condition="'$(PsMsgrStaticLibrary)' != ''">
+    <NativeIntermediateOutputPath>obj/static/$(RuntimeIdentifier)/</NativeIntermediateOutputPath>
+    <NativeOutputPath>bin/static/$(RuntimeIdentifier)/</NativeOutputPath>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PsMsgrStaticLibrary)' != ''">
+    <DirectPInvoke Include="libpsmsgr.so.1" />
+    <NativeLibrary Include="$(PsMsgrStaticLibrary)" />
+  </ItemGroup>
+
   <ItemGroup>
-    <ProjectReference Include="../PsMsgr/PsMsgr.csproj" />
+    <ProjectReference Include="../PsMsgr/PsMsgr.csproj" SetTargetFramework="TargetFramework=$(PsMsgrFramework)" />
   </ItemGroup>
 
 </Project>

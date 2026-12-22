@@ -6,7 +6,7 @@ using System.Text;
 namespace PsMsgr.Tests;
 
 /// <summary>StateReader.WaitAsync, on waitsets and (threadPerWait) the fallback without
-/// futex_waitv, which the internal overload forces.</summary>
+/// them, which the internal overload forces. On Windows both cases are the fallback.</summary>
 // Not in parallel with StateTests: a child process it starts holds this class's
 // channel lock files until its exec, and an Unlink then fails with WriterExists.
 [Collection("Channels")]
@@ -23,20 +23,29 @@ public sealed class WaitAsyncTests : ChannelTest
         return await task;
     }
 
-    private static void SkipWithoutWaitSets(bool threadPerWait)
+    // After a first WaitAsync, which finds out.
+    private async Task SkipWithoutWaitSets()
     {
-        if (!threadPerWait && WaitSet.Supported == false)
-            Assert.Skip("no futex_waitv here: WaitAsync uses a thread per wait");
+        using (var r = OpenReader("probe"))
+            Assert.False(await r.WaitAsync(0, TimeSpan.FromMilliseconds(1)));
+        if (WaitSet.Supported == false)
+            Assert.Skip("no waitsets here (Windows, Linux < 5.16, qemu-user or seccomp): WaitAsync uses a thread per wait");
     }
 
     [Fact]
     public async Task WaitSetsAvailable()
     {
-        using var r = OpenReader();
-        Assert.False(await r.WaitAsync(0, TimeSpan.FromMilliseconds(1)));
-        Assert.NotNull(WaitSet.Supported);
-        if (WaitSet.Supported == false)
-            Assert.Skip("no futex_waitv here (Linux < 5.16, qemu-user or seccomp): WaitAsync uses a thread per wait");
+        if (OperatingSystem.IsWindows())
+        {
+            using var r = OpenReader();
+            Assert.False(await r.WaitAsync(0, TimeSpan.FromMilliseconds(1)));
+            Assert.False(WaitSet.Supported);
+            Assert.Equal(0, WaitSet.Count);
+            Assert.True(WaitThread.Started >= 1);
+            return;
+        }
+        await SkipWithoutWaitSets();
+        Assert.True(WaitSet.Supported);
         Assert.True(WaitSet.Count >= 1);
     }
 
@@ -263,12 +272,12 @@ public sealed class WaitAsyncTests : ChannelTest
     [Fact]
     public async Task TimeoutChecksAtTheDeadline()
     {
+        await SkipWithoutWaitSets();
         using (var w = OpenWriter(8, slotCount: 2))
         using (var r = OpenReader())
         {
             uint gen = w.Publish(B("a"));
             Task<bool> waiting = r.WaitAsync(gen, TimeSpan.FromMilliseconds(50));
-            SkipWithoutWaitSets(false);
             ChangeWhileHeld(() => w.Publish(B("b")));
             Assert.True(await waiting.WaitAsync(Long));
             Assert.True(r.Read(out _) is [(byte)'b']);
@@ -302,7 +311,8 @@ public sealed class WaitAsyncTests : ChannelTest
     [InlineData(true, 20)]
     public async Task ManyReaders(bool threadPerWait, int count)
     {
-        SkipWithoutWaitSets(threadPerWait);
+        if (!threadPerWait)
+            await SkipWithoutWaitSets();
         using var w = OpenWriter(8);
         uint gen = w.Publish(B("a"));
         var readers = Enumerable.Range(0, count).Select(_ => OpenReader()).ToList();
@@ -482,12 +492,11 @@ public sealed class WaitAsyncTests : ChannelTest
     [Fact]
     public async Task DeadlineDuringAddDoesNotSpin()
     {
+        await SkipWithoutWaitSets();
         using var w = OpenWriter(8);
         using var r = OpenReader();
         using var r2 = OpenReader();
         uint gen = w.Publish(B("a"));
-        Assert.False(await r.WaitAsync(gen, TimeSpan.FromMilliseconds(1)));
-        SkipWithoutWaitSets(false);
         // Its timeout makes the waiting thread scan the set while r is still being added,
         // past its deadline.
         Task<bool> other = r2.WaitAsync(gen, TimeSpan.FromMilliseconds(50));
@@ -531,12 +540,13 @@ public sealed class WaitAsyncTests : ChannelTest
     [Fact]
     public async Task WaitingThreadResumesAfterSignals()
     {
+        Tools.SkipWithoutSignals();
+        await SkipWithoutWaitSets();
         using var w = OpenWriter(8);
         using var r = OpenReader();
         uint gen = w.Publish(B("a"));
         var sw = Stopwatch.StartNew();
         Task<bool> waiting = r.WaitAsync(gen, TimeSpan.FromMilliseconds(300));
-        SkipWithoutWaitSets(false);
         int[] tids = WaitingThreads().Select(t => int.Parse(Path.GetFileName(t))).ToArray();
         Assert.NotEmpty(tids);
         int sent = 0;

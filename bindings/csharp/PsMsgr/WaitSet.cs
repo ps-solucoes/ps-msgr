@@ -11,7 +11,7 @@ namespace PsMsgr;
 /// the <see cref="StateReader.WaitAsync(uint, TimeSpan, CancellationToken)"/> calls
 /// registered with it. A set holds up to <see cref="Native.WaitSetMax"/> readers; more
 /// concurrent waits open more sets. Sets and their threads are created on demand and kept
-/// for the life of the process. Without <c>futex_waitv</c> each wait blocks a
+/// for the life of the process. Without waitsets each wait blocks a
 /// <see cref="WaitThread"/> instead (spec/bindings.md).
 /// </summary>
 internal sealed unsafe class WaitSet
@@ -20,7 +20,7 @@ internal sealed unsafe class WaitSet
     // to stop the waiting thread.
     internal static readonly object Gate = new();
     private static readonly List<WaitSet> Sets = [];
-    // Null until the first open; then whether the kernel has futex_waitv.
+    // Null until the first open; then whether the library has waitsets here.
     private static bool? HasWaitSets;
     private static long LastToken;
     // For the tests: runs between a wait's table entry and its add.
@@ -102,7 +102,7 @@ internal sealed unsafe class WaitSet
         return w.Task;
     }
 
-    // A set with room for one more reader, counted; null without futex_waitv.
+    // A set with room for one more reader, counted; null without waitsets.
     private static WaitSet? Reserve()
     {
         lock (Gate)

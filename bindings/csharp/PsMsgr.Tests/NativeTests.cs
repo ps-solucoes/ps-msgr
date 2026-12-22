@@ -10,7 +10,7 @@ public sealed unsafe class NativeTests
     private static readonly Lazy<Dictionary<(string Kind, string Key), long>> CLayout = new(() =>
     {
         var layout = new Dictionary<(string, string), long>();
-        foreach (string line in Tools.Run(Tools.BuildFile("tests/interop_helper"), "layout").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        foreach (string line in Tools.Run(Tools.InteropHelper("layout")).Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             string[] f = line.Split(' ');
             layout[(f[0], f[1])] = long.Parse(f[2]);
@@ -79,6 +79,11 @@ public sealed unsafe class NativeTests
         Assert.Equal((0u, defaults.SlotCount, defaults.PayloadType, defaults.Mode, 0u), (o.Capacity, o.SlotCount, o.PayloadType, o.Mode, o.Flags));
         Assert.True(o.Dir == null);
     }
+
+    // A netstandard2.1 library that uses an init accessor names this type in PsMsgr.
+    [Fact]
+    public void InitAccessorTypeResolves() =>
+        Assert.NotNull(typeof(StateInfo).Assembly.GetType("System.Runtime.CompilerServices.IsExternalInit"));
 
     [Fact]
     public void VersionCheck()

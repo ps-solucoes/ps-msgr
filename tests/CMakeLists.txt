@@ -157,9 +157,17 @@ endif()
 # Seqlock torture: select with ctest -L torture, skip with -LE torture.
 psmsgr_add_test(test_torture test_torture.c STATIC LABEL torture)
 
-# Not on Windows yet (spec/build-and-test.md, Windows): the waitset, which
-# Windows does not have, and the binding helpers. Windows has its own test of
-# notify and wait, which are named events there (state-channel.md §9.5).
+# The C side of the binding tests: struct layouts and an interop writer.
+add_executable(interop_helper interop_helper.c)
+target_link_libraries(interop_helper PRIVATE psmsgr psmsgr_flags)
+if(WIN32)
+    # clock_nanosleep, static: the helper needs no DLL but psmsgr-1.dll.
+    target_link_libraries(interop_helper PRIVATE -Wl,-Bstatic pthread -Wl,-Bdynamic)
+endif()
+
+# Not on Windows (spec/build-and-test.md, Windows): the waitset, which it does
+# not have. Windows has its own test of notify and wait, which are named
+# events there (state-channel.md §9.5).
 if(WIN32)
     psmsgr_add_test(test_wait_win32 test_wait_win32.c STATIC)
 
@@ -209,10 +217,6 @@ if(WIN32)
 endif()
 
 psmsgr_add_test(test_waitset test_waitset.c)
-
-# The C side of the binding tests: struct layouts and an interop writer.
-add_executable(interop_helper interop_helper.c)
-target_link_libraries(interop_helper PRIVATE psmsgr psmsgr_flags)
 
 add_test(NAME abi_check
     COMMAND ${CMAKE_COMMAND}

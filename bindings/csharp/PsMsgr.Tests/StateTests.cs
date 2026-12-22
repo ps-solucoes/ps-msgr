@@ -32,22 +32,25 @@ public sealed class StateTests : ChannelTest
     {
         var options = new StateOptions(16) { PayloadType = 0x1234, Mode = 0x1A0, Directory = Dir };
         uint first;
-        ulong ino;
+        string id;
         using (var w = StateWriter.Open(Chan, options))
         {
-            Assert.Equal(0x1A0, (int)File.GetUnixFileMode(DataPath()));
-            Assert.Equal(0x1A0, (int)File.GetUnixFileMode(LockPath()));
+            if (!OperatingSystem.IsWindows()) // ignored there: the files inherit the directory's ACL
+            {
+                Assert.Equal(0x1A0, (int)File.GetUnixFileMode(DataPath()));
+                Assert.Equal(0x1A0, (int)File.GetUnixFileMode(LockPath()));
+            }
             Assert.Equal(128 + 3 * 64, new FileInfo(DataPath()).Length);
             Assert.Equal(16u, w.Capacity);
             first = w.Publish(B("one"));
             Assert.NotEqual(0u, first);
             Assert.Equal(GenAfter(first, 1), w.Publish(B("two")));
             w.Publish(B("three"));
-            ino = Inode(DataPath());
+            id = FileId(DataPath());
         }
         using (var w = StateWriter.Open(Chan, options))
         {
-            Assert.Equal(ino, Inode(DataPath()));
+            Assert.Equal(id, FileId(DataPath()));
             uint gen = w.Publish(B("four"));
             Assert.Equal(GenAfter(first, 3), gen);
             using var r = OpenReader();
@@ -83,10 +86,10 @@ public sealed class StateTests : ChannelTest
         Assert.True(r.TryPeek(out info));
         Assert.Equal(oldGen, info.Generation);
 
-        ulong ino = Inode(DataPath());
+        string id = FileId(DataPath());
         using (var w = OpenWriter(32, recreate: true))
         {
-            Assert.NotEqual(ino, Inode(DataPath()));
+            Assert.NotEqual(id, FileId(DataPath()));
             Assert.Equal(32u, w.Capacity);
 
             // The reader follows the retire to the new, still empty file.
@@ -99,9 +102,9 @@ public sealed class StateTests : ChannelTest
         }
 
         // Recreate on a compatible file is a plain reuse.
-        ino = Inode(DataPath());
+        id = FileId(DataPath());
         OpenWriter(32, recreate: true).Dispose();
-        Assert.Equal(ino, Inode(DataPath()));
+        Assert.Equal(id, FileId(DataPath()));
     }
 
     [Fact]
@@ -128,8 +131,11 @@ public sealed class StateTests : ChannelTest
             var e = Assert.Throws<PsMsgrException>(() => OpenWriter(24, payloadType: 0x0001_0001));
             Assert.Equal(PsMsgrError.WriterExists, e.Code);
             Assert.True(r.IsWriterAlive);
-            child.Kill(); // SIGKILL: the lock goes with the process
+            child.Kill(); // SIGKILL, TerminateProcess: the lock goes with the process
         }
+        // Windows releases it a moment after the process has ended.
+        if (OperatingSystem.IsWindows())
+            SpinWait.SpinUntil(() => !r.IsWriterAlive, TimeSpan.FromSeconds(5));
         Assert.False(r.IsWriterAlive);
         Assert.True(r.TryRead(out MotorStatus status, out _));
         Assert.Equal(5ul, status.Sequence);
@@ -305,6 +311,14 @@ public sealed class StateTests : ChannelTest
     }
 
     [Fact]
+    public void AgeOfTimestampAheadIsZero()
+    {
+        ulong now = Clock.NowNs();
+        Assert.Equal(TimeSpan.Zero, new StateInfo(1, 0, now + 3_600_000_000_000, false).Age);
+        Assert.InRange(new StateInfo(1, 0, now - 1_000_000_000, false).Age, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
     public async Task WaitWakesOnPublish()
     {
         using var w = OpenWriter(8, slotCount: 2);
@@ -410,6 +424,7 @@ public sealed class StateTests : ChannelTest
     [Fact]
     public void WaitResumesAfterSignals()
     {
+        Tools.SkipWithoutSignals();
         using var w = OpenWriter(8);
         using var r = OpenReader();
         uint gen = w.Publish(B("a"));
@@ -655,13 +670,37 @@ public sealed class StateTests : ChannelTest
         Assert.Equal((PsMsgrError.Sys, 2), (e.Code, e.Errno)); // ENOENT
         Assert.IsAssignableFrom<IOException>(e);
         Assert.Equal("No such file or directory (errno 2): 'chan'", e.Message);
+    }
 
-        File.CreateSymbolicLink(DataPath(), Path.Combine(Dir, "elsewhere"));
-        e = Assert.Throws<PsMsgrException>(() => OpenWriter(8));
-        Assert.Equal((PsMsgrError.Sys, 40), (e.Code, e.Errno)); // ELOOP
+    [Fact]
+    public void SymbolicLinkIsRefused()
+    {
+        try
+        {
+            File.CreateSymbolicLink(DataPath(), Path.Combine(Dir, "elsewhere"));
+        }
+        catch (IOException e) when (e.HResult == unchecked((int)0x80070522)) // ERROR_PRIVILEGE_NOT_HELD
+        {
+            Assert.Skip("this Windows account cannot create symbolic links");
+        }
+        int eloop = OperatingSystem.IsWindows() ? 114 : 40;
+        var error = Assert.Throws<PsMsgrException>(() => OpenWriter(8));
+        Assert.Equal((PsMsgrError.Sys, eloop), (error.Code, error.Errno));
         using var r = OpenReader();
-        e = Assert.Throws<PsMsgrException>(() => r.TryPeek(out _));
-        Assert.Equal((PsMsgrError.Sys, 40), (e.Code, e.Errno));
+        error = Assert.Throws<PsMsgrException>(() => r.TryPeek(out _));
+        Assert.Equal((PsMsgrError.Sys, eloop), (error.Code, error.Errno));
+    }
+
+    [Fact]
+    public void NonAsciiDirectory()
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(Dir, "dír-日本")).FullName;
+        using (var w = StateWriter.Open(Chan, new StateOptions(8) { Directory = dir }))
+            w.Publish(B("a"));
+        Assert.True(File.Exists(Path.Combine(dir, $"psmsgr.{Chan}.state")));
+        using (var r = StateReader.Open(Chan, dir))
+            Assert.Equal(B("a"), r.Read(out _));
+        Assert.True(Channel.Unlink(Chan, dir));
     }
 
     [Fact]
@@ -681,7 +720,9 @@ public sealed class StateTests : ChannelTest
         Assert.Equal("channel busy: 'chan'", e.Message);
         Assert.Equal(0, e.Errno);
         Assert.Equal("Permission denied (errno 13)", new PsMsgrException(PsMsgrError.Sys, errno: 13).Message);
-        Assert.Equal("Unknown error 99999 (errno 99999)", new PsMsgrException(PsMsgrError.Sys, errno: 99999).Message);
+        Assert.Equal(
+            OperatingSystem.IsWindows() ? "Unknown error (errno 99999)" : "Unknown error 99999 (errno 99999)",
+            new PsMsgrException(PsMsgrError.Sys, errno: 99999).Message);
         Assert.Equal("unknown error", new PsMsgrException((PsMsgrError)(-99)).Message);
         Assert.Equal("custom", new PsMsgrException(PsMsgrError.Inval, "custom").Message);
     }

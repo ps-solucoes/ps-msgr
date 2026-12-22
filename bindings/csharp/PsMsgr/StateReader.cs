@@ -42,7 +42,8 @@ public sealed unsafe class StateReader : IDisposable
     }
 
     /// <summary>Opens a reader of the channel <paramref name="name"/> in
-    /// <paramref name="directory"/> (null: <c>$PSMSGR_DIR</c>, else <c>/dev/shm</c>).</summary>
+    /// <paramref name="directory"/> (null: <c>$PSMSGR_DIR</c>, else <c>/dev/shm</c>; Windows has
+    /// no default, and fails with <see cref="PsMsgrError.Inval"/>).</summary>
     public static StateReader Open(string name, string? directory = null)
     {
         byte[] n = Strings.Name(name);
@@ -215,20 +216,20 @@ public sealed unsafe class StateReader : IDisposable
     /// ahead, so a loop that must let others run awaits <see cref="Task.Yield"/> too. A
     /// cancellation cancels the task, and a
     /// <see cref="Dispose"/> from another thread faults it with
-    /// <see cref="ObjectDisposedException"/>, both at once (within 100 ms where the kernel
-    /// lacks <c>futex_waitv</c>), but each takes the reader out of its waitset on the calling
+    /// <see cref="ObjectDisposedException"/>, both at once (within 100 ms where there are no
+    /// waitsets), but each takes the reader out of its waitset on the calling
     /// thread, which may block while the set is scanned. If the change or the timeout came
     /// first, it is the result. Errors fault the task with the exception <see cref="Wait"/> throws.
     /// Until the task completes, the reader belongs to it: any other call on the reader but
     /// <see cref="Dispose"/> throws <see cref="InvalidOperationException"/>. One background
     /// thread per process (per 127 waiting readers) completes these tasks; their
-    /// continuations never run on it. Without <c>futex_waitv</c>, each wait blocks a
+    /// continuations never run on it. Without waitsets (Windows, Linux before 5.16), each wait blocks a
     /// background thread, which the next wait reuses; a thread ends after 10 s idle.
     /// </summary>
     public Task<bool> WaitAsync(uint lastGeneration, TimeSpan timeout, CancellationToken cancellationToken = default)
         => WaitAsync(lastGeneration, timeout, cancellationToken, threadPerWait: false);
 
-    // threadPerWait: what happens without futex_waitv, for the tests.
+    // threadPerWait: what happens without waitsets, for the tests.
     internal Task<bool> WaitAsync(uint lastGeneration, TimeSpan timeout, CancellationToken cancellationToken, bool threadPerWait)
     {
         ulong deadline = Deadline(timeout);

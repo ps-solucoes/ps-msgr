@@ -20,7 +20,8 @@ public sealed class StateOptions
     /// <summary>Application tag that readers check with <see cref="StateReader.Describe"/>.</summary>
     public uint PayloadType { get; set; }
 
-    /// <summary>File mode of the channel files; the default is 0644.</summary>
+    /// <summary>File mode of the channel files; the default is 0644. Validated, then ignored on
+    /// Windows, where the files inherit the directory's access control list.</summary>
     public uint Mode { get; set; } = 0x1A4;
 
     /// <summary>Replace an existing channel of another geometry instead of failing with
@@ -31,20 +32,29 @@ public sealed class StateOptions
     /// syscall and <see cref="StateReader.Wait"/> fails with <see cref="PsMsgrError.NotSup"/>.</summary>
     public bool Notify { get; set; } = true;
 
-    /// <summary>Directory of the channel files; null: <c>$PSMSGR_DIR</c>, else <c>/dev/shm</c>.</summary>
+    /// <summary>Directory of the channel files; null: <c>$PSMSGR_DIR</c>, else <c>/dev/shm</c>.
+    /// Windows has no default: without either, opening fails with <see cref="PsMsgrError.Inval"/>.</summary>
     public string? Directory { get; set; }
 }
 
 /// <summary>Result of a read or peek.</summary>
 /// <param name="Generation">Change token, never 0.</param>
 /// <param name="Length">Payload length in bytes.</param>
-/// <param name="TimestampNs"><c>CLOCK_MONOTONIC</c> at publish (<see cref="Clock.NowNs"/>).</param>
+/// <param name="TimestampNs">The library's clock at publish (<see cref="Clock.NowNs"/>).</param>
 /// <param name="Attached">First result since the reader (re)attached to a channel file:
 /// re-check <see cref="ChannelDesc.PayloadType"/> before trusting the bytes.</param>
 public readonly record struct StateInfo(uint Generation, uint Length, ulong TimestampNs, bool Attached)
 {
-    /// <summary>Time since the value was published.</summary>
-    public TimeSpan Age => TimeSpan.FromTicks((long)(Clock.NowNs() - TimestampNs) / 100);
+    /// <summary>Time since the value was published; zero if its timestamp is ahead of
+    /// <see cref="Clock.NowNs"/>, which can happen on Windows.</summary>
+    public TimeSpan Age
+    {
+        get
+        {
+            ulong now = Clock.NowNs();
+            return now > TimestampNs ? TimeSpan.FromTicks((long)(now - TimestampNs) / 100) : TimeSpan.Zero;
+        }
+    }
 }
 
 /// <summary>Constant properties of an attached channel.</summary>
@@ -57,8 +67,8 @@ public readonly record struct ChannelDesc(uint Capacity, uint SlotCount, uint Pa
 /// <summary>The library's clock.</summary>
 public static class Clock
 {
-    /// <summary><c>CLOCK_MONOTONIC</c> in nanoseconds: the clock of
-    /// <see cref="StateInfo.TimestampNs"/>.</summary>
+    /// <summary>The clock of <see cref="StateInfo.TimestampNs"/>, in nanoseconds:
+    /// <c>CLOCK_MONOTONIC</c>, on Windows the unbiased interrupt time.</summary>
     public static ulong NowNs() => Native.psmsgr_now_ns();
 }
 

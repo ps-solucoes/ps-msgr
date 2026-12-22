@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
-
-[assembly: SupportedOSPlatform("linux")]
 
 namespace PsMsgr.Tests;
 
@@ -50,35 +47,65 @@ public abstract class ChannelTest : IDisposable
         return gen;
     }
 
-    protected static ulong Inode(string path) => ulong.Parse(Tools.Run("stat", "-c", "%i", path).Trim());
+    /// <summary>What tells a replaced file from a reused one: the inode, on Windows the file ID.</summary>
+    protected static string FileId(string path) =>
+        OperatingSystem.IsWindows() ? WindowsFile.Id(path) : Tools.Run("stat", "-c", "%i", path).Trim();
 }
 
 internal static class Tools
 {
-    public static string Run(string file, params string[] args)
+    public static string Run(string file, params string[] args) => Run(new ProcessStartInfo(file, args));
+
+    public static string Run(ProcessStartInfo psi)
     {
-        var psi = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string a in args)
-            psi.ArgumentList.Add(a);
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
         using var p = Process.Start(psi)!;
         string stdout = p.StandardOutput.ReadToEnd();
         string stderr = p.StandardError.ReadToEnd();
         p.WaitForExit();
-        Assert.True(p.ExitCode == 0, $"{file} exited with {p.ExitCode}: {stderr}");
+        Assert.True(p.ExitCode == 0, $"{psi.FileName} exited with {p.ExitCode}: {stderr}");
         return stdout;
     }
 
+    public static void SkipWithoutSignals()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Windows has no signals: a wait is never interrupted");
+    }
 
-    /// <summary>A file the preset built next to <c>$PSMSGR_LIBRARY</c>.</summary>
-    public static string BuildFile(string relative)
+    /// <summary>tests/interop_helper, which the preset built next to <c>$PSMSGR_LIBRARY</c>.
+    /// On Windows it finds psmsgr-1.dll through PATH.</summary>
+    public static ProcessStartInfo InteropHelper(params string[] args)
     {
         string? library = Environment.GetEnvironmentVariable("PSMSGR_LIBRARY");
         if (string.IsNullOrEmpty(library))
             Assert.Skip("PSMSGR_LIBRARY is not set, so there is no build tree with the C helpers");
-        string path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(library))!, relative);
-        Assert.True(System.IO.File.Exists(path), $"{path} is missing: build the preset that built {library}");
-        return path;
+        string build = Path.GetDirectoryName(Path.GetFullPath(library))!;
+        string path = Path.Combine(build, "tests", OperatingSystem.IsWindows() ? "interop_helper.exe" : "interop_helper");
+        Assert.True(File.Exists(path), $"{path} is missing: build the preset that built {library}");
+        var psi = new ProcessStartInfo(path, args);
+        if (OperatingSystem.IsWindows())
+            psi.Environment["PATH"] = build + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        return psi;
     }
+}
+
+internal static unsafe class WindowsFile
+{
+    private const int FileIdInfo = 18;
+
+    public static string Id(string path)
+    {
+        using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        byte* info = stackalloc byte[24]; // FILE_ID_INFO: the volume serial number, then the file ID
+        Assert.True(GetFileInformationByHandleEx(file.DangerousGetHandle(), FileIdInfo, info, 24));
+        return Convert.ToHexString(new ReadOnlySpan<byte>(info, 24));
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(IntPtr file, int infoClass, byte* info, uint size);
 }
 
 /// <summary>A C writer in a child process (tests/interop_helper, interop/README.md) that
@@ -89,12 +116,11 @@ public sealed class ChildWriter : IDisposable
 
     public ChildWriter(string dir, params ulong[] sequences)
     {
-        var psi = new ProcessStartInfo(Tools.BuildFile("tests/interop_helper"),
-            ["write", dir, "chan", "--hold", .. sequences.Select(s => s.ToString())])
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-        };
+        // The directory as ".": on Windows the helper takes its arguments in the ANSI code page.
+        var psi = Tools.InteropHelper(["write", ".", "chan", "--hold", .. sequences.Select(s => s.ToString())]);
+        psi.WorkingDirectory = dir;
+        psi.RedirectStandardInput = true;
+        psi.RedirectStandardOutput = true;
         _proc = Process.Start(psi)!;
         Assert.Equal("{\"opened\":true}", ReadLine());
         foreach (ulong _ in sequences)
