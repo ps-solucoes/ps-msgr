@@ -7,7 +7,7 @@ namespace PsMsgr;
 
 /// <summary>
 /// A thread that runs <see cref="StateReader.WaitAsync(uint, TimeSpan, CancellationToken)"/>
-/// calls without <c>futex_waitv</c>, one at a time, blocked in each. Between them it waits
+/// calls without waitsets, one at a time, blocked in each. Between them it waits
 /// for the next one, and it ends after <see cref="IdleTimeout"/> without one. So a reader
 /// that waits again and again reuses one thread instead of starting one per wait.
 /// </summary>

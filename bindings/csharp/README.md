@@ -2,8 +2,9 @@
 
 `PsMsgr` is a P/Invoke binding of `libpsmsgr`: state channels publish the
 latest value of a payload from one writer to many readers through shared
-memory. One `netstandard2.1` assembly without dependencies, for .NET Core 3.x
-and .NET 5+, including Native AOT apps. Mono is not supported. The interface
+memory. It has no dependencies and two builds, both also for Native AOT apps:
+`netstandard2.1`, for .NET Core 3.x and .NET 5+ on Linux, and `net10.0`, for
+Linux and Windows (x64). Mono is not supported. The interface
 is specified in [`spec/bindings.md`](../../spec/bindings.md).
 
 ## Install
@@ -124,9 +125,9 @@ An AOT app can link the static library into its executable, so that no
 </ItemGroup>
 ```
 
-`libpsmsgr.a` comes with `libpsmsgr-dev`. Leave `PSMSGR_LIBRARY` unset
-then: the calls go to the linked copy, but the binding still loads the file
-it names, and the first call fails if it cannot.
+`libpsmsgr.a` comes with `libpsmsgr-dev`. `PSMSGR_LIBRARY` has no effect
+then in a .NET 10+ app. An older one still loads the file it names, although
+the calls go to the linked copy, and the first call fails if it cannot.
 
 Both the dynamic and the static build run on the BeagleBone Black
 ([on-target results](../../bench/results/2026-09-24-bbb-bindings-ebc2ba0/REPORT.md)).
@@ -144,3 +145,6 @@ docker/run.sh bindings/csharp/check.sh
 pointing at `build/release`, checks `dotnet format --verify-no-changes`,
 publishes and runs the Native AOT smoke app, and packs the library into
 `build/release/csharp/nupkg/`.
+
+On a Windows host, run it in Git's `bash` after
+`cmake --workflow --preset win-release`; it tests `build/win-release`.

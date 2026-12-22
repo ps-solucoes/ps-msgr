@@ -14,7 +14,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
-    <ProjectReference Include="../PsMsgr/PsMsgr.csproj" />
+    <ProjectReference Include="../PsMsgr/PsMsgr.csproj" SetTargetFramework="TargetFramework=$(PsMsgrFramework)" />
   </ItemGroup>
 
 </Project>

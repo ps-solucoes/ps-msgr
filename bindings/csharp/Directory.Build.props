@@ -7,5 +7,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- The build of PsMsgr that PsMsgr.Tests and PsMsgr.AotSmoke use; check.sh also runs
+         them with netstandard2.1. -->
+    <PsMsgrFramework Condition="'$(PsMsgrFramework)' == ''">net10.0</PsMsgrFramework>
   </PropertyGroup>
 </Project>

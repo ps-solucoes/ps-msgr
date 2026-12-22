@@ -47,12 +47,16 @@ internal struct NativeWaitSetEvent
 }
 
 /// <summary>
-/// libpsmsgr.so.1 (include/psmsgr/psmsgr.h, state.h, waitset.h). Blittable signatures
-/// only, so that neither the JIT nor Native AOT generates marshalling code.
+/// libpsmsgr.so.1, on Windows psmsgr-1.dll (include/psmsgr/psmsgr.h, state.h, waitset.h).
+/// Blittable signatures only, so that neither the JIT nor Native AOT generates marshalling
+/// code.
 /// </summary>
 internal static unsafe class Native
 {
     public const string Library = "libpsmsgr.so.1";
+#if NET
+    private const string WindowsLibrary = "psmsgr-1.dll";
+#endif
     public const uint VersionMajor = 1;
     public const uint MinVersionMinor = 1;
 
@@ -65,37 +69,66 @@ internal static unsafe class Native
     public const uint InfoAttached = 1u << 0;
     public const int WaitSetMax = 127;
 
-    private const int RtldNow = 0x2;
-    private const int RtldGlobal = 0x100;
-
-    // Runs before the first call into the library. With PSMSGR_LIBRARY set,
-    // the library is loaded from there first: glibc then resolves the
-    // DllImport of the same SONAME to the loaded copy.
+    // Runs before the first call into the library.
     static Native()
     {
         string? path = Environment.GetEnvironmentVariable("PSMSGR_LIBRARY");
         if (string.IsNullOrEmpty(path))
             path = null;
-        else
-            Preload(path!);
+#if NET
+        string library = path ?? (OperatingSystem.IsWindows() ? WindowsLibrary : Library);
+        NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, (name, assembly, searchPath) =>
+        {
+            if (name != Library)
+                return IntPtr.Zero;
+            if (path is not null)
+                return NativeLibrary.Load(path);
+            // Zero: the default search, for the name in the DllImport.
+            return OperatingSystem.IsWindows() ? NativeLibrary.Load(WindowsLibrary, assembly, searchPath) : IntPtr.Zero;
+        });
+#else
+        string library = path ?? Library;
+        if (path is not null)
+            Preload(path);
+#endif
         uint version;
         try
         {
             version = psmsgr_version();
         }
-        catch (DllNotFoundException e)
+        // BadImageFormat: what Windows reports for another architecture, or not a DLL.
+        catch (Exception e) when (e is DllNotFoundException or BadImageFormatException)
         {
-            throw new DllNotFoundException(
-                $"PsMsgr cannot load {Library}: {e.Message} (install libpsmsgr1, or set "
-                + "PSMSGR_LIBRARY to the path of libpsmsgr.so.1)", e);
+            throw new DllNotFoundException(LoadError(path, e.Message), e);
         }
         catch (EntryPointNotFoundException e)
         {
-            throw new DllNotFoundException($"PsMsgr: {path ?? Library} is not libpsmsgr: {e.Message}", e);
+            throw new DllNotFoundException($"PsMsgr: {library} is not libpsmsgr: {e.Message}", e);
         }
-        CheckVersion(version, path ?? Library);
+        CheckVersion(version, library);
     }
 
+    private static string LoadError(string? path, string reason)
+    {
+#if NET
+        if (path is not null)
+            return $"PsMsgr cannot load {path} (PSMSGR_LIBRARY): {reason}";
+        if (OperatingSystem.IsWindows())
+        {
+            return $"PsMsgr cannot load {WindowsLibrary}: {reason} (put it next to the executable, or set "
+                + "PSMSGR_LIBRARY to its path)";
+        }
+#endif
+        return $"PsMsgr cannot load {Library}: {reason} (install libpsmsgr1, or set "
+            + "PSMSGR_LIBRARY to the path of libpsmsgr.so.1)";
+    }
+
+#if !NET
+    private const int RtldNow = 0x2;
+    private const int RtldGlobal = 0x100;
+
+    // netstandard2.1 has no NativeLibrary: the library is loaded from PSMSGR_LIBRARY first,
+    // and glibc then resolves the DllImport of the same SONAME to the loaded copy.
     private static void Preload(string path)
     {
         byte[] file = Utf8z(path);
@@ -113,6 +146,13 @@ internal static unsafe class Native
         if (handle == IntPtr.Zero)
             throw new DllNotFoundException($"PsMsgr cannot load {path} (PSMSGR_LIBRARY): {FromUtf8z(error)}");
     }
+
+    [DllImport("libdl.so.2")]
+    private static extern IntPtr dlopen(byte* file, int mode);
+
+    [DllImport("libdl.so.2")]
+    private static extern byte* dlerror();
+#endif
 
     internal static void CheckVersion(uint version, string path)
     {
@@ -143,16 +183,29 @@ internal static unsafe class Native
         return Encoding.UTF8.GetString(s, n);
     }
 
-    [DllImport("libdl.so.2")]
-    private static extern IntPtr dlopen(byte* file, int mode);
+    /// <summary>The system's text for an errno. Both variants also write a text for an
+    /// unknown one, so callers check the buffer and not a result.</summary>
+    internal static void StrError(int errnum, byte* buf, nuint size)
+    {
+#if NET
+        if (OperatingSystem.IsWindows())
+        {
+            strerror_s(buf, size, errnum);
+            return;
+        }
+#endif
+        strerror_r(errnum, buf, size);
+    }
 
-    [DllImport("libdl.so.2")]
-    private static extern byte* dlerror();
-
-    // The plain glibc symbol is the GNU variant, which may ignore the buffer. The XSI one
-    // still writes "Unknown error N" when it returns EINVAL, so callers check the buffer.
+    // The plain glibc symbol is the GNU variant, which may ignore the buffer.
     [DllImport("libc.so.6", EntryPoint = "__xpg_strerror_r")]
-    internal static extern int strerror_r(int errnum, byte* buf, nuint buflen);
+    private static extern int strerror_r(int errnum, byte* buf, nuint buflen);
+
+#if NET
+    // The CRT the library uses, whose errno values these are.
+    [DllImport("ucrtbase.dll")]
+    private static extern int strerror_s(byte* buf, nuint size, int errnum);
+#endif
 
     [DllImport(Library)]
     internal static extern uint psmsgr_version();

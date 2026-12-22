@@ -98,6 +98,11 @@ jobs:
           sed -n '/ Test: test_torture$/,/^"test_torture" end time/p'
           build/${{ matrix.preset }}/Testing/Temporary/LastTest.log | grep .
 
+      - name: C# binding (build, xUnit, Native AOT smoke)
+        if: matrix.preset == 'win-release'
+        shell: bash
+        run: bindings/csharp/check.sh
+
   format:
     name: format
     runs-on: ubuntu-24.04

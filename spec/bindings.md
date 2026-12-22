@@ -228,7 +228,10 @@ Payload encoding is up to the application: `struct`, `ctypes.Structure`,
   - Built with `LangVersion` `latest`, `Nullable` `enable`,
     `AllowUnsafeBlocks` and `TreatWarningsAsErrors`.
   - Compiler attributes that `netstandard2.1` lacks (`IsExternalInit` for
-    records and `init`) are defined `internal`.
+    records and `init`) are defined `internal`. The `net10.0` build forwards
+    them to the runtime's: a library compiled against the `netstandard2.1`
+    build names them in its calls to `init` accessors, which in a `net10.0`
+    app bind to the `net10.0` build.
 - **Mono is not supported.** Mono resolves a P/Invoke when it compiles the
   calling method, before the static constructor that honors
   `PSMSGR_LIBRARY` runs, and Mono 6.12's corlib (trixie's) lacks the
@@ -258,8 +261,11 @@ Rules that keep it that way:
 - **Static linking (MAY):** an AOT app can link `libpsmsgr.a` into its
   executable with `<DirectPInvoke Include="libpsmsgr.so.1" />` and
   `<NativeLibrary Include="…/libpsmsgr.a" />`, so no `.so` needs deploying on
-  the device. On Windows this is not supported: `psmsgr-1.dll` ships next to
-  the executable, which publishing does from the NuGet package.
+  the device. `PSMSGR_LIBRARY` then has no effect in a `net10.0` app: a direct
+  call never asks the resolver below. The `netstandard2.1` build still loads
+  the file it names, and fails if it cannot. On Windows this is not
+  supported: `psmsgr-1.dll` ships next to the executable, which publishing
+  does from the NuGet package.
 
 ### Native interop
 
@@ -313,7 +319,8 @@ Rules that keep it that way:
   (`LD_LIBRARY_PATH`, `ld.so.cache`).
 - Load failures surface at the first call as a `TypeInitializationException`
   whose inner exception is a `DllNotFoundException` naming the library and
-  the loader's error (a missing library, or a missing `psmsgr_version`), or
+  the loader's error (a missing library, a file that is not a library for
+  this architecture, or a missing `psmsgr_version`), or
   a `PsMsgrException` with code `NotSup` for an incompatible version.
 - The NuGet package bundles `runtimes/win-x64/native/psmsgr-1.dll`, the
   library release current when the package is built: Windows has no system

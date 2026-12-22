@@ -72,7 +72,7 @@ public class PsMsgrException : IOException
         {
             byte* buf = stackalloc byte[256];
             buf[0] = 0;
-            Native.strerror_r(errno, buf, 256);
+            Native.StrError(errno, buf, 256);
             buf[255] = 0;
             if (buf[0] != 0)
                 message = Native.FromUtf8z(buf);
