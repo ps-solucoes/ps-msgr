@@ -7,6 +7,13 @@ as described in [`spec/README.md`](spec/README.md).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
+Library 1.2.0, now also for Windows, with no change to its functions or to
+the channel format; the binding `PsMsgr` (C#) 1.2.0, now also for Windows,
+and `ps_msgr` (Python) 1.2.0, unchanged. The Go binding is unchanged. All
+three still need `libpsmsgr` 1.1.
+
 ### Added
 
 - `libpsmsgr` on Windows 11 24H2 and later and Windows Server 2025, x64: the
@@ -21,6 +28,8 @@ as described in [`spec/README.md`](spec/README.md).
   Windows. The package carries `psmsgr-1.dll`, which building or publishing
   for `win-x64` adds to the application. On Windows each pending `WaitAsync`
   uses a thread.
+- `abi/`: `abidw` snapshots of the 1.2.0 public ABI for amd64, arm64 and
+  armhf; `abidiff` reports no change from 1.1.2.
 
 ### Changed
 
