@@ -9,19 +9,28 @@ is specified in [`spec/bindings.md`](../../spec/bindings.md).
 
 ## Install
 
-The binding needs the C library. On Linux that is `libpsmsgr.so.1`: on the
-target, install the `libpsmsgr1` package. On Windows it is `psmsgr-1.dll`,
-from the release's `psmsgr-<version>-win-x64.zip`: put it next to the
-executable. Then reference the package (CI builds
-`PsMsgr.<version>.nupkg`; it is not published to nuget.org), or the project:
+Reference the package, `PsMsgr.<version>.nupkg` from the
+[GitHub release](https://github.com/ps-solucoes/ps-msgr/releases). It is not
+published to nuget.org: put it in a directory and name that as a package
+source.
 
 ```xml
-<ProjectReference Include="path/to/bindings/csharp/PsMsgr/PsMsgr.csproj" />
+<PackageReference Include="PsMsgr" Version="x.y.z" />
 ```
 
+The binding needs the C library:
+
+- **Windows:** the package carries it, `psmsgr-1.dll`. Building or publishing
+  for `win-x64` puts it beside the executable, also when publishing on Linux.
+- **Linux:** install the `libpsmsgr1` package on the target
+  (`libpsmsgr.so.1`).
+
+With a reference to the project instead of the package, on Windows also put
+`psmsgr-1.dll` from `psmsgr-<version>-win-x64.zip` beside the executable.
+
 At the first call, `PsMsgr` loads `libpsmsgr.so.1` through the normal
-library search path, or `psmsgr-1.dll` from the application's directory. To
-use another copy, such as a build tree, set `PSMSGR_LIBRARY` to its path:
+library search path, or the application's `psmsgr-1.dll`. To use another
+copy, such as a build tree, set `PSMSGR_LIBRARY` to its path:
 
 ```sh
 export PSMSGR_LIBRARY=$PWD/build/release/libpsmsgr.so.1
@@ -168,7 +177,13 @@ docker/run.sh bindings/csharp/check.sh
 `check.sh` builds the solution, runs the xUnit tests with `PSMSGR_LIBRARY`
 pointing at `build/release`, checks `dotnet format --verify-no-changes`,
 publishes and runs the Native AOT smoke app, and packs the library into
-`build/release/csharp/nupkg/`.
+`build/release/csharp/nupkg/`. For a package with `psmsgr-1.dll`, run the
+`mingw-x64` preset too and give `check.sh` the build directory and the zip:
+
+```sh
+docker/run.sh cmake --workflow --preset mingw-x64
+docker/run.sh bindings/csharp/check.sh build/release build/mingw-x64/*.zip
+```
 
 On a Windows host, run it in Git's `bash` after
 `cmake --workflow --preset win-release`; it tests `build/win-release`.

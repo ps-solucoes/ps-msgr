@@ -7,6 +7,36 @@ as described in [`spec/README.md`](spec/README.md).
 
 ## [Unreleased]
 
+### Added
+
+- `libpsmsgr` on Windows 11 24H2 and later and Windows Server 2025, x64: the
+  same channel format and API (`spec/state-channel.md`, section 9). Channels
+  are files in a directory that the application must name and empty at every
+  boot. There are no waitsets there: `psmsgr_waitset_open` returns `NOTSUP`.
+- `psmsgr-dump.exe`, the same tool on Windows.
+- `psmsgr-<version>-win-x64.zip`, attached to the release: `psmsgr-1.dll`,
+  `psmsgr-dump.exe`, the headers, the import libraries for MinGW and MSVC, the
+  static library, and the CMake and pkg-config files.
+- `PsMsgr`: a `net10.0` build next to the `netstandard2.1` one, for Linux and
+  Windows. The package carries `psmsgr-1.dll`, which building or publishing
+  for `win-x64` puts beside the application. On Windows each pending
+  `WaitAsync` uses a thread.
+
+### Changed
+
+- `PsMsgr` on Linux, in .NET 10+ apps, which now get the `net10.0` build:
+  `PSMSGR_LIBRARY` wins over a `libpsmsgr.so.1` in the application's
+  directory, and has no effect when `libpsmsgr.a` is linked in; before, that
+  copy won, and a bad path failed the first call. The binding sets the
+  `DllImportResolver` of its assembly, so an app can no longer set its own on
+  it.
+- `PsMsgr`: `StateInfo.Age` is zero, not negative, for a timestamp ahead of
+  the clock.
+- `psmsgr_state_wait` checks at least once per second that the channel's file
+  was not replaced, also when its sleeps end early or its timeouts are short.
+- `psmsgr_state_unlink` fails with `SYS` and removes nothing when it cannot
+  read or map the channel file: its readers would have kept the old value.
+
 ## [1.1.2] - 2026-11-13
 
 Library 1.1.2, with no change from 1.1.1, now also packaged for arm64; the

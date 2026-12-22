@@ -63,6 +63,9 @@ jobs:
   # Windows-hosted build of the llvm-mingw release the container uses.
   windows:
     name: windows (${{ matrix.preset }})
+    # The zip of c (mingw-x64), for the NuGet package.
+    needs: c
+    if: ${{ !cancelled() }}
     runs-on: windows-2025
     strategy:
       fail-fast: false
@@ -98,10 +101,25 @@ jobs:
           sed -n '/ Test: test_torture$/,/^"test_torture" end time/p'
           build/${{ matrix.preset }}/Testing/Temporary/LastTest.log | grep .
 
-      - name: C# binding (build, xUnit, Native AOT smoke)
+      - name: Download the Windows zip
+        if: matrix.preset == 'win-release'
+        uses: actions/download-artifact@v8
+        with:
+          name: zip-win-x64
+          path: build/zip
+
+      - name: C# binding (build, xUnit, Native AOT smoke, package)
         if: matrix.preset == 'win-release'
         shell: bash
-        run: bindings/csharp/check.sh
+        run: bindings/csharp/check.sh build/win-release build/zip/psmsgr-*-win-x64.zip
+
+      - name: Upload the NuGet package
+        if: matrix.preset == 'win-release'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nupkg
+          path: build/win-release/csharp/nupkg/*.nupkg
+          if-no-files-found: error
 
   format:
     name: format
@@ -171,13 +189,6 @@ jobs:
 
       - name: Build, xUnit, dotnet format, Native AOT smoke, pack
         run: docker/run.sh bindings/csharp/check.sh
-
-      - name: Upload the NuGet package
-        uses: actions/upload-artifact@v7
-        with:
-          name: nupkg
-          path: build/release/csharp/nupkg/*.nupkg
-          if-no-files-found: error
 
   go:
     name: go

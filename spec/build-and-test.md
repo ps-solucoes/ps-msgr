@@ -273,8 +273,8 @@ point `PSMSGR_LIBRARY` at the built library, which also exercises the
 (for the layouts, and as a writer in another process); they are skipped only
 when `PSMSGR_LIBRARY` is unset.
 
-`bindings/csharp/check.sh [build-dir]` (default `build/release`) is what CI
-runs, in the build container: it builds the solution, runs the tests, checks
+`bindings/csharp/check.sh [build-dir [zip]]` (default `build/release`) is what
+CI runs, in the build container: it builds the solution, runs the tests, checks
 `dotnet format --verify-no-changes`, publishes `PsMsgr.AotSmoke` with Native
 AOT for the host (`linux-x64` or `linux-arm64`) and runs it, runs it with the
 JIT too, checks that a missing library, or a file that is not one, fails with
@@ -285,6 +285,15 @@ directory after the first call), without the variable, and with
 `libpsmsgr.a` linked in (`-p:PsMsgrStaticLibrary=<path>`). NuGet packages
 are cached in `build/nuget` (`NUGET_PACKAGES` overrides it). The same script
 is the C# check on Windows, in Git's `bash` (see *Windows*).
+
+Given the Windows release zip, `check.sh` packs its `psmsgr-1.dll`
+(`-p:PsMsgrWindowsLibrary=<path>`) and checks that the DLL in the package has
+the same SHA-256. It then builds `PsMsgr.AotSmoke` against the package
+(`-p:PsMsgrPackage=<version>`) as an application would: outside the
+repository, with an empty NuGet cache and `PSMSGR_LIBRARY` unset. On Linux it
+publishes that app for `win-x64`, self-contained, and checks that the same DLL
+is beside the executable; Windows runs it (see *Windows*). Without the zip the
+package has no DLL.
 
 `bindings/csharp/PsMsgr.AotSmoke/` is a console app that calls every public
 API, used only by `check.sh`.
@@ -533,7 +542,8 @@ Pushing a `v<version>` tag runs `.github/workflows/release.yml` (it can
 also be run by hand for an existing tag). In the build container it runs
 the `release` and `armhf-release` workflow presets, `bindings/csharp/check.sh`
 and builds the Python wheel. It also runs the `mingw-x64` workflow preset,
-before the C# check, so that the `.nupkg` carries `psmsgr-1.dll`. A
+before the C# check, which gets its zip, so that the `.nupkg` carries
+`psmsgr-1.dll`. A
 second job runs the `release` workflow
 preset on an AArch64 runner (`ubuntu-24.04-arm`) for the arm64 `.deb`
 packages, tests included. The first job then creates the GitHub release
@@ -722,15 +732,14 @@ not build the library; it builds one test caller, the static-CRT one of the
   `build/win-release`) builds and tests the `net10.0` build
   against `psmsgr-1.dll` (with `PSMSGR_LIBRARY`, as on Linux), publishes
   `PsMsgr.AotSmoke` with Native AOT for `win-x64` and runs it, and checks the
-  readable failure for a missing library. It also runs the smoke app with
-  `psmsgr-1.dll` beside it and `PSMSGR_LIBRARY` unset. Formatting is checked
+  readable failure for a missing library. Formatting is checked
   on Linux only. The tests skip what Windows does not have: signals, waitsets
-  (`WaitAsync` runs on its fallback, bindings.md) and file modes. The check
-  then packs the `.nupkg` with the `mingw-x64` job's DLL (a CI artifact),
-  checks that the DLL in the package has the same SHA-256 as the one in the
-  zip, and builds and runs `PsMsgr.AotSmoke` against that package, from a
-  clean NuGet cache, with `PSMSGR_LIBRARY` unset, under the JIT and with
-  Native AOT. Native AOT on Windows also needs the MSVC linker and the
+  (`WaitAsync` runs on its fallback, bindings.md) and file modes. Given the
+  zip (in CI, the `mingw-x64` job's artifact), the check then packs the
+  `.nupkg` that CI keeps and runs `PsMsgr.AotSmoke` from it (see *C#*): with
+  `dotnet run`, with Native AOT, and as a self-contained single file, with
+  the DLL beside it and with the DLL inside it
+  (`IncludeNativeLibrariesForSelfExtract`). Native AOT on Windows also needs the MSVC linker and the
   Windows SDK (the Visual Studio "Desktop development with C++" workload),
   which the runner image has and a Windows build host needs; the C library
   is not built with them.
