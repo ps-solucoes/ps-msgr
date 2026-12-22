@@ -11,6 +11,9 @@ using PsMsgr;
 
 // First, a bare P/Invoke: it has to run the static constructor that loads the library.
 Check(Clock.NowNs() > 0, "Clock.NowNs");
+// The JIT resolves each entry point at its first call: a relative PSMSGR_LIBRARY (check.sh)
+// must still give the copy loaded above.
+Directory.SetCurrentDirectory(Path.GetTempPath());
 
 string dir = Directory.CreateTempSubdirectory("psmsgr-smoke-").FullName;
 try

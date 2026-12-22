@@ -77,14 +77,19 @@ internal static unsafe class Native
             path = null;
 #if NET
         string library = path ?? (OperatingSystem.IsWindows() ? WindowsLibrary : Library);
+        // The JIT asks for each function at its first call. The first of them, below, loads the
+        // library, and the others get that copy: loading a relative path again would follow a
+        // change of the working directory.
+        IntPtr loaded = IntPtr.Zero;
         NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, (name, assembly, searchPath) =>
         {
             if (name != Library)
                 return IntPtr.Zero;
-            if (path is not null)
-                return NativeLibrary.Load(path);
-            // Zero: the default search, for the name in the DllImport.
-            return OperatingSystem.IsWindows() ? NativeLibrary.Load(WindowsLibrary, assembly, searchPath) : IntPtr.Zero;
+            if (loaded == IntPtr.Zero && path is not null)
+                loaded = NativeLibrary.Load(path);
+            else if (loaded == IntPtr.Zero && OperatingSystem.IsWindows())
+                loaded = NativeLibrary.Load(WindowsLibrary, assembly, searchPath);
+            return loaded; // zero: the default search, for the name in the DllImport
         });
 #else
         string library = path ?? Library;

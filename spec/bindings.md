@@ -310,15 +310,23 @@ Rules that keep it that way:
   with `NativeLibrary.Load(name, assembly, searchPath)`: the overload without
   the assembly does not look where the runtime puts a package's native files
   (`runtimes/win-x64/native`, or a single-file app's extraction directory).
+  The first load is kept and serves every function: the JIT asks the
+  resolver for each one at its first call, and loading a relative path again
+  would follow a change of the working directory. `$PSMSGR_LIBRARY` wins over
+  a `libpsmsgr.so.1` in the application's directory, which in the
+  `netstandard2.1` build wins over the variable. An assembly has one resolver:
+  an app that sets its own on `PsMsgr` gets an `InvalidOperationException`,
+  from its call or, if that came first, as the inner exception of the
+  binding's `TypeInitializationException`.
   `NativeLibrary` isn't available on `netstandard2.1`, which runs on Linux
   only: there the static constructor of the interop class calls
   `dlopen($PSMSGR_LIBRARY, RTLD_NOW | RTLD_GLOBAL)` through
   `[DllImport("libdl.so.2")]` when the variable is set. glibc reuses an
   already-loaded library whose SONAME matches a later `dlopen` of that name,
   so the `DllImport` resolves to the preloaded copy. This works identically
-  under JIT and Native AOT: both bind a P/Invoke at its first call, after the
-  static constructor has run (a bare P/Invoke such as `Clock.NowNs()` runs
-  it too). Without the variable, the normal search path applies
+  under JIT and Native AOT: both bind a P/Invoke at its first call, after
+  the static constructor has run (a bare P/Invoke such as `Clock.NowNs()`
+  runs it too). Without the variable, the normal search path applies
   (`LD_LIBRARY_PATH`, `ld.so.cache`).
 - Load failures surface at the first call as a `TypeInitializationException`
   whose inner exception is a `DllNotFoundException` naming the library and

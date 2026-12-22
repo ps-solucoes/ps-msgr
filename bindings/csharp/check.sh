@@ -37,6 +37,7 @@ if [ "$windows" ]; then
     rid=win-x64
     build=$(cygpath -m "$build")
     PSMSGR_LIBRARY=$(cygpath -w "$build/psmsgr-1.dll")
+    relative='.\psmsgr-1.dll'
     missing='C:\nonexistent\psmsgr-1.dll'
     # The loader's own text is in the system's language.
     missing_reason="Unable to load DLL '$missing'"
@@ -47,6 +48,7 @@ else
         *) echo "check.sh: no Native AOT runtime identifier for $(uname -m)" >&2; exit 1 ;;
     esac
     PSMSGR_LIBRARY=$build/libpsmsgr.so.1
+    relative=./libpsmsgr.so.1
     missing=/nonexistent
     missing_reason="$missing: cannot open shared object file"
 fi
@@ -73,13 +75,18 @@ load_error() {
 
 # check FRAMEWORK AOT-DIR: the tests and the smoke app with that build of the library.
 check() {
+    jit=$here/PsMsgr.AotSmoke/bin/Release/net10.0/$rid/PsMsgr.AotSmoke.dll
     dotnet test --project PsMsgr.Tests -c Release -p:PsMsgrFramework="$1"
     dotnet publish PsMsgr.AotSmoke -c Release -r "$rid" -p:PsMsgrFramework="$1" -o "$2"
     "$2/PsMsgr.AotSmoke"
-    dotnet "PsMsgr.AotSmoke/bin/Release/net10.0/$rid/PsMsgr.AotSmoke.dll"
+    dotnet "$jit"
+    # The smoke app changes its working directory after the first call.
+    (cd "$build" && PSMSGR_LIBRARY=$relative dotnet "$jit")
     load_error "$missing" "$missing_reason" "$2/PsMsgr.AotSmoke"
-    load_error "$missing" "$missing_reason" dotnet "PsMsgr.AotSmoke/bin/Release/net10.0/$rid/PsMsgr.AotSmoke.dll"
-    load_error "$here/README.md" "" "$2/PsMsgr.AotSmoke" # not a library
+    load_error "$missing" "$missing_reason" dotnet "$jit"
+    # Not a library.
+    load_error "$here/README.md" "" "$2/PsMsgr.AotSmoke"
+    load_error "$here/README.md" "" dotnet "$jit"
 }
 
 cd "$here"
@@ -97,6 +104,11 @@ if [ "$windows" ]; then
 fi
 check netstandard2.1 "$out/aot-netstandard2.1"
 check net10.0 "$out/aot"
+# Without PSMSGR_LIBRARY: the system's search.
+(unset PSMSGR_LIBRARY; LD_LIBRARY_PATH=$build dotnet "$jit")
+# With libpsmsgr.a linked in, PSMSGR_LIBRARY has no effect.
+dotnet publish PsMsgr.AotSmoke -c Release -r "$rid" -p:PsMsgrStaticLibrary="$build/libpsmsgr.a" -o "$out/aot-static"
+PSMSGR_LIBRARY=/nonexistent "$out/aot-static/PsMsgr.AotSmoke"
 dotnet build PsMsgr.slnx -c Release
 dotnet format PsMsgr.slnx --verify-no-changes --no-restore
 dotnet pack PsMsgr -c Release --no-build -o "$out/nupkg"

@@ -279,9 +279,12 @@ runs, in the build container: it builds the solution, runs the tests, checks
 AOT for the host (`linux-x64` or `linux-arm64`) and runs it, runs it with the
 JIT too, checks that a missing library, or a file that is not one, fails with
 a readable message, and packs the library into `<build-dir>/csharp/nupkg/`.
-The tests and the smoke app run against both builds of the library. NuGet
-packages are cached in `build/nuget` (`NUGET_PACKAGES` overrides it). The
-same script is the C# check on Windows, in Git's `bash` (see *Windows*).
+The tests and the smoke app run against both builds of the library, and the
+smoke app also with a relative `PSMSGR_LIBRARY` (it changes its working
+directory after the first call), without the variable, and with
+`libpsmsgr.a` linked in (`-p:PsMsgrStaticLibrary=<path>`). NuGet packages
+are cached in `build/nuget` (`NUGET_PACKAGES` overrides it). The same script
+is the C# check on Windows, in Git's `bash` (see *Windows*).
 
 `bindings/csharp/PsMsgr.AotSmoke/` is a console app that calls every public
 API, used only by `check.sh`.

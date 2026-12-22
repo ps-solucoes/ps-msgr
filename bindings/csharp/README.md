@@ -9,8 +9,10 @@ is specified in [`spec/bindings.md`](../../spec/bindings.md).
 
 ## Install
 
-The binding needs the C library, `libpsmsgr.so.1`: on the target, install
-the `libpsmsgr1` package. Then reference the package (CI builds
+The binding needs the C library. On Linux that is `libpsmsgr.so.1`: on the
+target, install the `libpsmsgr1` package. On Windows it is `psmsgr-1.dll`,
+from the release's `psmsgr-<version>-win-x64.zip`: put it next to the
+executable. Then reference the package (CI builds
 `PsMsgr.<version>.nupkg`; it is not published to nuget.org), or the project:
 
 ```xml
@@ -18,8 +20,8 @@ the `libpsmsgr1` package. Then reference the package (CI builds
 ```
 
 At the first call, `PsMsgr` loads `libpsmsgr.so.1` through the normal
-library search path. To use another copy, such as a build tree, set
-`PSMSGR_LIBRARY` to its path:
+library search path, or `psmsgr-1.dll` from the application's directory. To
+use another copy, such as a build tree, set `PSMSGR_LIBRARY` to its path:
 
 ```sh
 export PSMSGR_LIBRARY=$PWD/build/release/libpsmsgr.so.1
@@ -30,6 +32,9 @@ version is older than the binding needs (1.1), the first call throws a
 `TypeInitializationException` whose inner exception says what is wrong.
 
 ## Usage
+
+On Windows, set `PSMSGR_DIR` or pass a directory to both `Open` calls first:
+there is no default (see *Windows* below).
 
 ```csharp
 using System.Runtime.InteropServices;
@@ -86,27 +91,45 @@ publishing for the BeagleBone Black.
   commit aborts it. It pays off only when the value is built in
   `scope.Buffer` and is a few KiB or larger; otherwise use `Publish`.
 - `TryPeek` returns the generation, length and timestamp without copying.
-  `info.Age` is the value's age on `CLOCK_MONOTONIC` (`Clock.NowNs()`).
+  `info.Age` is the value's age on the library's clock (`Clock.NowNs()`).
 - `Wait` takes a `CancellationToken`; `Timeout.InfiniteTimeSpan` waits
   indefinitely.
 - `await r.WaitAsync(seen, timeout, token)` waits the same way without
   blocking a thread per reader: one background thread per 127 waiting
   readers completes the tasks (libpsmsgr waitsets, Linux 5.16; on older
-  kernels each wait blocks a thread, reused by the next wait and ended
-  after 10 s idle). Until the task completes, the reader
+  kernels and on Windows each pending wait blocks a thread of its own, reused
+  by the next wait and ended after 10 s idle). Until the task completes, the reader
   belongs to it: other calls throw `InvalidOperationException`, except
   `Dispose`, which ends the wait with `ObjectDisposedException`. A value
   that changed already gives a completed task, so a read/await loop does
   not yield while the writer stays ahead: add `await Task.Yield()` where
   other work must run in between.
 - Channels live in `/dev/shm` unless `StateOptions.Directory` (or the
-  `directory` argument) or `$PSMSGR_DIR` says otherwise.
+  `directory` argument) or `$PSMSGR_DIR` says otherwise. Windows has no
+  default.
 - Errors throw `PsMsgrException` (an `IOException`); `Code` is the library's
   result code, `Errno` the system error for `PsMsgrError.Sys`. `Busy` is
   transient: retry.
 - Handles are `IDisposable` and not thread-safe: use one per thread. The
   exception: disposing a reader from another thread stops its `Wait` with
   `ObjectDisposedException` within 100 ms.
+
+## Windows
+
+Windows 11 24H2 or Windows Server 2025, x64, in .NET 10+ apps.
+
+- **The channel directory is required:** `StateOptions.Directory` and the
+  `directory` argument, or `PSMSGR_DIR`. Without one, opening fails with
+  `Inval`. It must exist, on a local NTFS volume.
+- **Empty it at every boot, before any process opens a channel.** Channels
+  are ordinary files there and survive a reboot, and after a power loss one
+  can hold a torn value that passes every check.
+- Access control is the directory's ACL; `StateOptions.Mode` is ignored.
+- After a crash, the writer lock can stay held for a few seconds: retry
+  `WriterExists` when restarting a writer.
+
+The details are in
+[`spec/state-channel.md`, section 9](../../spec/state-channel.md#9-windows).
 
 ## Native AOT
 
