@@ -113,9 +113,13 @@ tests at 1 s and at 60 s per variant.
 Against 1.0.0 on a BeagleBone Black, `publish` with notify is 1 to 4% slower
 up to 4 KiB, and the median `wait` wake-up went from 148 to 159 µs (130 to
 134 µs under `chrt`). The board and the kernel changed as well as the
-library, so this run does not tell where the difference comes from. All of
-it, with the comparison, is in
-[`bench/results/2026-12-22-bbg-9dde5b4/`](bench/results/2026-12-22-bbg-9dde5b4/).
+library. 1.1.2 and 1.2.0 on the same Green, three runs each, show the
+library's part: 1.2.0 adds about 0.1 µs (2 to 3%, with `--batch 100`) to a
+`publish` with notify of 16 or 256 B and about 2.5 µs (2%) to a `wait`
+wake-up, and `peek` is 2 to 9% faster. The data is in
+[`bench/results/2026-12-22-bbg-9dde5b4/`](bench/results/2026-12-22-bbg-9dde5b4/)
+and
+[`bench/results/2026-12-22-bbg-1.1.2-1.2.0/`](bench/results/2026-12-22-bbg-1.1.2-1.2.0/).
 
 ## [1.1.2] - 2026-11-13
 

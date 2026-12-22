@@ -19,8 +19,10 @@ with the sequence check turned off it still detected torn reads.
 ## Against 1.0.0 (`2026-09-25-bbb-adea019`)
 
 The library, the board (Green, not Black) and the kernel (`preditor.5`, not
-`preditor.2`) all differ, so these numbers do not show which of them a
-difference comes from. Medians:
+`preditor.2`) all differ. The library's part since 1.1.2, measured on this
+board, is in [`2026-12-22-bbg-1.1.2-1.2.0`](../2026-12-22-bbg-1.1.2-1.2.0/README.md):
+about 0.1 µs per small `publish` with notify and about 2.5 µs per wake-up.
+Medians:
 
 | Row | `bench.csv` | batch 100 | `chrt -f 50` |
 |---|---|---|---|
