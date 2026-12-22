@@ -46,6 +46,77 @@ three still need `libpsmsgr` 1.1.
 - `psmsgr_state_unlink` fails with `SYS` and removes nothing when it cannot
   read or map the channel file: its readers would have kept the old value.
 
+### On-target measurements
+
+BeagleBone Green (the AM335x of the Black) at `9dde5b4`, `performance`
+governor at 1000 MHz, channels in `/dev/shm`. `psmsgr-bench` without `chrt`
+(`bench.csv`):
+
+```csv
+# psmsgr: 1.2.0
+# kernel: Linux 6.18.39-bone44-preditor.5 armv7l
+# cpu: ARMv7 Processor rev 2 (v7l)
+# hardware: Generic AM33XX (Flattened Device Tree)
+# board: TI AM335x BeagleBone Green
+# cpus: 1 online
+# governor: performance, 1000 MHz
+# clocksource: dmtimer
+# cpuidle: arm_idle/ladder: WFI, mpu_gate
+# dir: /dev/shm/psmsgr-bench-aqo5dm
+# settings: iterations 100000, warm-up 1000, batch 1, 5.0 s at 500 Hz per run
+test,size_bytes,n,min_ns,median_ns,p99_ns,max_ns,busy,missed
+timer overhead,,100000,1291,1292,1334,213540,,
+clock_gettime,,1000,1353,1353,1569,3723,,
+clock_gettime syscall,,1000,1293,1293,1506,2248,,
+getppid syscall,,1000,655,655,867,1542,,
+psmsgr_now_ns,,1000,1423,1423,1666,7439,,
+publish NO_NOTIFY,16,100000,2958,3000,3042,1910269,,
+fill/publish NO_NOTIFY,16,100000,3041,3083,3084,247497,,
+begin/fill/commit NO_NOTIFY,16,100000,2999,3000,3042,145540,,
+begin/commit NO_NOTIFY,16,100000,2958,3000,3000,140707,,
+publish,16,100000,5791,5917,6042,411204,,
+read,16,100000,1708,1791,1792,2005768,,
+peek,16,100000,1666,1708,1709,98832,,
+publish NO_NOTIFY,256,100000,3166,3208,3250,430495,,
+fill/publish NO_NOTIFY,256,100000,3291,3375,3375,225206,,
+begin/fill/commit NO_NOTIFY,256,100000,3083,3125,3167,170373,,
+begin/commit NO_NOTIFY,256,100000,2958,3000,3000,138624,,
+publish,256,100000,5999,6166,6291,2571096,,
+read,256,100000,1916,1958,2000,158623,,
+peek,256,100000,1666,1708,1709,166081,,
+publish NO_NOTIFY,4096,100000,6833,7000,7541,808282,,
+fill/publish NO_NOTIFY,4096,100000,8083,8291,8792,2424097,,
+begin/fill/commit NO_NOTIFY,4096,100000,5458,5500,5875,429370,,
+begin/commit NO_NOTIFY,4096,100000,2958,3000,3000,439995,,
+publish,4096,100000,9874,10833,11333,2988716,,
+read,4096,100000,5625,5834,6208,241831,,
+peek,4096,100000,1666,1708,1709,155623,,
+publish NO_NOTIFY,65536,100000,69624,72499,93457,3603211,,
+fill/publish NO_NOTIFY,65536,100000,90582,92249,114540,3328298,,
+begin/fill/commit NO_NOTIFY,65536,100000,45291,46333,65499,2219102,,
+begin/commit NO_NOTIFY,65536,100000,2958,3000,3000,224706,,
+publish,65536,100000,72457,76041,101124,2960221,,
+read,65536,100000,71166,72041,91957,2378227,,
+peek,65536,100000,1666,1708,1709,50458,,
+read (writer active),16,2007422,1749,2416,2750,2347352,0,
+read (writer active),256,1843921,1958,2625,2958,1959314,0,
+read (writer active),4096,764575,4749,6375,7042,3411551,0,
+read (writer active),65536,54402,70249,71707,360080,2956139,0,
+wait wake-up,16,2499,52750,158748,242622,897909,,0
+poll wake-up (100 us),16,2499,43166,78499,523287,575828,,0
+```
+
+`bench-fifo.csv` is a second run under `chrt -f 50`, and
+`bench-batch100.csv` one with `--batch 100`. The torture test passed all 7
+tests at 1 s and at 60 s per variant.
+
+Against 1.0.0 on a BeagleBone Black, `publish` with notify is 1 to 4% slower
+up to 4 KiB, and the median `wait` wake-up went from 148 to 159 µs (130 to
+134 µs under `chrt`). The board and the kernel changed as well as the
+library, so this run does not tell where the difference comes from. All of
+it, with the comparison, is in
+[`bench/results/2026-12-22-bbg-9dde5b4/`](bench/results/2026-12-22-bbg-9dde5b4/).
+
 ## [1.1.2] - 2026-11-13
 
 Library 1.1.2, with no change from 1.1.1, now also packaged for arm64; the

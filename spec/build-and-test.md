@@ -570,7 +570,8 @@ through `begin`/`commit`, the wake-up latency of `wait` and of polling a
 as a raw syscall. Note whether it ran under `chrt`. Also commit the CSVs
 and the torture output to `bench/results/<date>-bbb-<commit>/`, the
 baseline the next run compares against. There are no numeric targets yet; the current baseline is
-`bench/results/2026-09-25-bbb-adea019/`.
+`bench/results/2026-09-25-bbb-adea019/`; the last run, of 1.2.0 on a
+BeagleBone Green, is `bench/results/2026-12-22-bbg-9dde5b4/`.
 
 CI builds `psmsgr-bench` (in `dev`, `dev-clang` and `armhf-release`) but
 never runs it: numbers from x86 or qemu mean nothing.

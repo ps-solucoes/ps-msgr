@@ -1,0 +1,48 @@
+[==========] tests: Running 7 test(s).
+[ RUN      ] torture_2_slots_16b
+slots 2, capacity 16: 1.0 s, 48020 publishes, 3217 aborts
+  thread  0: 85383 reads, 12197 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  thread  1: 83547 reads, 11935 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 2: 86636 reads, 12376 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 3: 85012 reads, 12144 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+[       OK ] torture_2_slots_16b
+[ RUN      ] torture_2_slots_4k
+slots 2, capacity 4096: 1.0 s, 5039 publishes, 348 aborts
+  thread  0: 17166 reads, 2452 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  thread  1: 16960 reads, 2422 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 2: 17217 reads, 2459 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 3: 16831 reads, 2404 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+[       OK ] torture_2_slots_4k
+[ RUN      ] torture_2_slots_1m
+slots 2, capacity 1048576: 1.0 s, 16 publishes, 0 aborts
+  thread  0: 68 reads, 10 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  thread  1: 70 reads, 10 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 2: 59 reads, 8 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 3: 68 reads, 9 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+[       OK ] torture_2_slots_1m
+[ RUN      ] torture_3_slots_16b
+slots 3, capacity 16: 1.0 s, 47821 publishes, 3253 aborts
+  thread  0: 85248 reads, 12178 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  thread  1: 85132 reads, 12161 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 2: 84579 reads, 12083 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 3: 85058 reads, 12151 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+[       OK ] torture_3_slots_16b
+[ RUN      ] torture_3_slots_4k
+slots 3, capacity 4096: 1.0 s, 5077 publishes, 329 aborts
+  thread  0: 18227 reads, 2604 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  thread  1: 18152 reads, 2593 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 2: 18465 reads, 2637 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 3: 18114 reads, 2588 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+[       OK ] torture_3_slots_4k
+[ RUN      ] torture_3_slots_1m
+slots 3, capacity 1048576: 1.0 s, 13 publishes, 0 aborts
+  thread  0: 23 reads, 3 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  thread  1: 19 reads, 3 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 2: 23 reads, 3 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+  process 3: 23 reads, 4 peeks, 0 busy (0), 0 bad [data 0, gen 0, len 0, order 0, rc 0 (-)]
+[       OK ] torture_3_slots_1m
+[ RUN      ] torn_reads_are_detected
+seq recheck disabled: 9273 reads in 1 rounds, torn: data 3, gen 0, len 0
+[       OK ] torn_reads_are_detected
+[==========] tests: 7 test(s) run.
+[  PASSED  ] 7 test(s).

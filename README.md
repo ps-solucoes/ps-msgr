@@ -20,10 +20,11 @@ build container (x86-64, arm64, and armhf under qemu). Releases ship `.deb`
 packages for amd64, arm64 and armhf (Debian trixie). The C library,
 `psmsgr-dump` and the C# binding also run on Windows (11 24H2 and later,
 Server 2025, x64); releases ship a zip, and the C# package carries the DLL.
-On a BeagleBone Black, the C library passed the torture test and was
-benchmarked
-([`bench/results/2026-09-25-bbb-adea019/`](bench/results/2026-09-25-bbb-adea019/)),
-and the bindings, the interop suite and the examples ran, with one
+On a BeagleBone Black (1.0.0) and a BeagleBone Green (1.2.0), the C library
+passed the torture test and was benchmarked
+([`bench/results/2026-09-25-bbb-adea019/`](bench/results/2026-09-25-bbb-adea019/),
+[`bench/results/2026-12-22-bbg-9dde5b4/`](bench/results/2026-12-22-bbg-9dde5b4/)).
+On the Black, the bindings, the interop suite and the examples ran, with one
 timing-sensitive interop test failing
 ([`bench/results/2026-09-24-bbb-bindings-ebc2ba0/`](bench/results/2026-09-24-bbb-bindings-ebc2ba0/REPORT.md)).
 The Go binding is tested in the build container (x86-64, and linux/arm
