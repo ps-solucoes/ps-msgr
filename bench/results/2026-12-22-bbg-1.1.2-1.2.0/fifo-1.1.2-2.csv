@@ -1,0 +1,51 @@
+# psmsgr: 1.1.2
+# kernel: Linux 6.18.39-bone44-preditor.5 armv7l
+# cpu: ARMv7 Processor rev 2 (v7l)
+# hardware: Generic AM33XX (Flattened Device Tree)
+# board: TI AM335x BeagleBone Green
+# cpus: 1 online
+# governor: performance, 1000 MHz
+# clocksource: dmtimer
+# cpuidle: arm_idle/ladder: WFI, mpu_gate
+# dir: /dev/shm/psmsgr-bench-wUeygw
+# settings: iterations 30000, warm-up 1000, batch 1, 4.0 s at 500 Hz per run
+test,size_bytes,n,min_ns,median_ns,p99_ns,max_ns,busy,missed
+timer overhead,,30000,1291,1292,1334,94875,,
+clock_gettime,,300,1363,1363,1501,1554,,
+clock_gettime syscall,,300,1293,1293,1460,1676,,
+getppid syscall,,300,655,655,810,930,,
+psmsgr_now_ns,,300,1413,1413,1565,1632,,
+publish NO_NOTIFY,16,30000,2916,2958,3000,92999,,
+fill/publish NO_NOTIFY,16,30000,2999,3083,3125,49124,,
+begin/fill/commit NO_NOTIFY,16,30000,2999,3042,3084,33166,,
+begin/commit NO_NOTIFY,16,30000,2958,3000,3000,31917,,
+publish,16,30000,5666,5750,5875,12635494,,
+read,16,30000,1749,1750,1792,137458,,
+peek,16,30000,1708,1750,1750,21750,,
+publish NO_NOTIFY,256,30000,3124,3167,3209,283456,,
+fill/publish NO_NOTIFY,256,30000,3333,3375,3417,190332,,
+begin/fill/commit NO_NOTIFY,256,30000,3124,3167,3209,192916,,
+begin/commit NO_NOTIFY,256,30000,2958,3000,3000,98624,,
+publish,256,30000,5833,5958,6042,34083,,
+read,256,30000,1958,1958,2333,88583,,
+peek,256,30000,1708,1750,1792,31583,,
+publish NO_NOTIFY,4096,30000,5958,6334,7042,41958,,
+fill/publish NO_NOTIFY,4096,30000,8000,8292,8792,332248,,
+begin/fill/commit NO_NOTIFY,4096,30000,5499,5583,5917,119458,,
+begin/commit NO_NOTIFY,4096,30000,2958,2958,3000,268999,,
+publish,4096,30000,9083,10209,11000,96874,,
+read,4096,30000,5667,5999,6417,104250,,
+peek,4096,30000,1708,1750,1792,32000,,
+publish NO_NOTIFY,65536,30000,64541,72458,85624,868618,,
+fill/publish NO_NOTIFY,65536,30000,90166,91416,105749,4412885,,
+begin/fill/commit NO_NOTIFY,65536,30000,45291,46458,58250,773286,,
+begin/commit NO_NOTIFY,65536,30000,2958,3000,3000,33625,,
+publish,65536,30000,69999,74500,90875,5704168,,
+read,65536,30000,71124,72250,85666,1231450,,
+peek,65536,30000,1708,1750,1792,84624,,
+read (writer active),16,1646145,1750,2417,2584,5201755,0,
+read (writer active),256,1519096,1916,2625,2875,5893375,0,
+read (writer active),4096,604231,5291,6625,7166,4340303,0,
+read (writer active),65536,54730,71082,72583,85208,6999867,0,
+wait wake-up,16,1999,43041,131749,137833,945076,,0
+poll wake-up (100 us),16,1999,40583,84458,504704,872536,,0

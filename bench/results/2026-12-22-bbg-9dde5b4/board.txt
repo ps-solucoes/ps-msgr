@@ -1,0 +1,18 @@
+Linux bbg 6.18.39-bone44-preditor.5 #1 SMP PREEMPT 2026-07-20T17:07:34-05:00 armv7l GNU/Linux
+governor before the run: performance
+sched_rt_runtime_us: 950000
+WFI: disable=0
+mpu_gate: disable=0
+ 17:20:13 up 7 min,  1 user,  load average: 0.23, 0.56, 0.44
+               total        used        free      shared  buff/cache   available
+Mem:             481          70         337           1          85         410
+Swap:            240           0         240
+%CPU   PID COMMAND
+ 166   835 ps
+36.5   770 systemd
+13.3   805 sshd-session
+ 3.7   813 run.sh
+ 3.5   812 bash
+ 1.6     1 systemd
+ 0.7    12 kworker/u4:0-flush-179:768
+governor: performance (was performance)

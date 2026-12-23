@@ -89,7 +89,9 @@ was used.
 Also commit the CSVs and the torture output to
 `bench/results/<date>-bbb-<commit>/` (`bench-fifo.csv` is the `chrt` run),
 so the next run has a baseline to compare against. The current baseline is
-[`results/2026-09-25-bbb-adea019/`](results/2026-09-25-bbb-adea019/). In the
+[`results/2026-09-25-bbb-adea019/`](results/2026-09-25-bbb-adea019/); the last
+run, of 1.2.0, was on a BeagleBone Green
+([`results/2026-12-22-bbg-9dde5b4/`](results/2026-12-22-bbg-9dde5b4/)). In the
 earlier `2026-09-24-bbb-6511c25` run, the `read, writer active` and
 `poll wake-up, 100 us` rows have an unquoted comma in the test name, so
 they have one field more than the header. The torture output comes
