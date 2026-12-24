@@ -125,11 +125,14 @@ fi
 (cd psmsgr && env -u LD_LIBRARY_PATH "$tmp/static.test" -test.count=1)
 
 # 32-bit ARM (the BeagleBone Black) under qemu, without the helper process.
+# There every wait blocks a thread, whose stack is as large as the stack limit:
+# 1 MiB, or the 264 of TestWaitChanManyReaders can fill the address space.
 if [ -f "$armhf/libpsmsgr.so.1" ]; then
     armhf=$(cd "$armhf" && pwd -P)
     CGO_ENABLED=1 GOOS=linux GOARCH=arm GOARM=7 CC=arm-linux-gnueabihf-gcc \
         CGO_LDFLAGS="-L$armhf" go test -c -o "$tmp/armhf.test" ./psmsgr
-    (cd psmsgr && env -u PSMSGR_BUILD_DIR qemu-arm -L /usr/arm-linux-gnueabihf \
+    (cd psmsgr && ulimit -s 1024 &&
+        env -u PSMSGR_BUILD_DIR qemu-arm -L /usr/arm-linux-gnueabihf \
         -E LD_LIBRARY_PATH="$armhf" "$tmp/armhf.test" -test.count=1)
 else
     echo "check.sh: no $armhf/libpsmsgr.so.1, skipping linux/arm"
