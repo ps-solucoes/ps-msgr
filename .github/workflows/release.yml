@@ -17,6 +17,23 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # The release gate (spec/build-and-test.md, Releases). The script comes from
+  # the workflow's own ref: an older tag, released by hand, doesn't have it.
+  ci-passed:
+    name: ci passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Wait for ci on the tag's commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/ci-passed.sh "$TAG"
+
   # The arm64 packages are built natively, as CI tests them.
   debs-arm64:
     name: debs (arm64)
@@ -48,7 +65,7 @@ jobs:
 
   release:
     name: release
-    needs: debs-arm64
+    needs: [ci-passed, debs-arm64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
