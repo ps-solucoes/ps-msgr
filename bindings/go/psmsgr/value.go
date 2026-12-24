@@ -35,8 +35,8 @@ func ReadValue[T any](r *Reader, v *T) (_ Info, ok bool, _ error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.h == nil {
-		return Info{}, false, ErrClosed
+	if err := r.usable("read"); err != nil {
+		return Info{}, false, err
 	}
 	size := unsafe.Sizeof(*v)
 	var ni C.psmsgr_state_info

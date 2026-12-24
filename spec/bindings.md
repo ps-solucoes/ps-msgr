@@ -695,9 +695,8 @@ var ErrClosed error
     timeout in the slice during which `ctx` ended or the reader was closed
     may still be the result.
   - Until the result is delivered, the reader belongs to the wait, as the
-    C API requires: `Wait`, `WriterAlive` and another `WaitChan` fail with
-    `ErrState`, and the other calls must not be made. `Close` is allowed:
-    it takes the reader out of the set first (which can block while the
+    C API requires: every other call fails with `ErrState`, except `Close`.
+    It takes the reader out of the set first (which can block while the
     set's goroutine scans its readers, not longer), and the wait delivers
     `ErrClosed`, unless the event was already reported.
   - A reader with a wait pending stays reachable from the set, so it is

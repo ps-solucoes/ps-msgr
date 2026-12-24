@@ -248,28 +248,63 @@ func TestWaitChanSelect(t *testing.T) {
 	})
 }
 
-// The wait owns the reader: the calls that may run concurrently with Close
-// fail with ErrState meanwhile.
+// The wait owns the reader: every call but Close fails with ErrState until
+// the result is delivered, and works from then on.
 func TestWaitChanOwnsReader(t *testing.T) {
+	calls := map[string]func(r *psmsgr.Reader) error{
+		"Read":        func(r *psmsgr.Reader) error { _, _, _, err := r.Read(nil); return err },
+		"ReadValue":   func(r *psmsgr.Reader) error { _, _, err := psmsgr.ReadValue(r, new(byte)); return err },
+		"Peek":        func(r *psmsgr.Reader) error { _, _, err := r.Peek(); return err },
+		"Describe":    func(r *psmsgr.Reader) error { _, _, err := r.Describe(); return err },
+		"Wait":        func(r *psmsgr.Reader) error { _, err := r.Wait(context.Background(), 0, 0); return err },
+		"WriterAlive": func(r *psmsgr.Reader) error { _, err := r.WriterAlive(); return err },
+		"WaitChan":    func(r *psmsgr.Reader) error { return (<-r.WaitChan(context.Background(), 0, 0)).Err },
+	}
 	bothWays(t, func(t *testing.T) {
 		c := newChannel(t)
 		w := c.writer(8, psmsgr.WriterOptions{SlotCount: 2})
+		gen := must[uint32](t)(w.Publish([]byte("a")))
+		for name, call := range calls {
+			r := c.reader()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ch := r.WaitChan(ctx, gen, psmsgr.NoTimeout)
+			wantCode(t, call(r), psmsgr.ErrState)
+			gen = must[uint32](t)(w.Publish([]byte("b")))
+			changed(t, ch)
+			if err := call(r); err != nil {
+				t.Fatalf("%s after a change: %v", name, err)
+			}
+			ch = r.WaitChan(ctx, gen, psmsgr.NoTimeout)
+			cancel()
+			if res := result(t, ch); !errors.Is(res.Err, context.Canceled) {
+				t.Fatalf("result %+v", res)
+			}
+			if err := call(r); err != nil {
+				t.Fatalf("%s after ctx ended: %v", name, err)
+			}
+		}
+	})
+}
+
+// The reader is the caller's again before the result can be received, so a
+// call right after it is not refused.
+func TestWaitChanReleasesBeforeDelivery(t *testing.T) {
+	bothWays(t, func(t *testing.T) {
+		c := newChannel(t)
+		w := c.writer(8, psmsgr.WriterOptions{})
 		r := c.reader()
 		gen := must[uint32](t)(w.Publish([]byte("a")))
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		ch := r.WaitChan(ctx, gen, psmsgr.NoTimeout)
-		_, err := r.Wait(context.Background(), 0, 0)
-		wantCode(t, err, psmsgr.ErrState)
-		_, err = r.WriterAlive()
-		wantCode(t, err, psmsgr.ErrState)
-		wantCode(t, result(t, r.WaitChan(ctx, 0, 0)).Err, psmsgr.ErrState)
-		pending(t, ch)
-		must[uint32](t)(w.Publish([]byte("b")))
-		changed(t, ch)
-		if !must[bool](t)(r.WriterAlive()) {
-			t.Fatal("no writer")
+		ch := r.WaitChan(context.Background(), gen, psmsgr.NoTimeout)
+		release := psmsgr.HoldReader(r)
+		w.Publish([]byte("b"))
+		time.Sleep(50 * time.Millisecond) // the wait has ended by now
+		early := len(ch)
+		release()
+		if early != 0 {
+			t.Fatal("delivered before the reader was released")
 		}
+		changed(t, ch)
 	})
 }
 

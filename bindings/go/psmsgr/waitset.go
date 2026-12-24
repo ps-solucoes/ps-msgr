@@ -58,9 +58,8 @@ type WaitResult struct {
 // are Wait's.
 //
 // Until the result is received, the reader belongs to the wait: the only
-// call allowed on it is Close, which ends the wait with ErrClosed. Wait,
-// WriterAlive and another WaitChan fail with ErrState meanwhile; the other
-// calls must not be made. To stop a wait, cancel ctx, then receive.
+// call allowed on it is Close, which ends the wait with ErrClosed. The
+// others fail with ErrState. To stop a wait, cancel ctx, then receive.
 //
 // The waits share waitsets (one per 127 readers), each served by a
 // goroutine that the first wait starts and that ends after 10 s without

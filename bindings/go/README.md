@@ -167,11 +167,12 @@ for {
   change or the end of the context.
 - `WaitChan` is the same wait for a `select`: it returns at once, and its
   channel delivers one `WaitResult` (`Changed`, the `Generation` to wait
-  from next, or `Err`). Until then the reader belongs to the wait: cancel
-  the context (then receive) or `Close` the reader to take it back. The
-  waits share one goroutine per 127 readers (a libpsmsgr waitset), which
-  ends after 10 s without waits; without waitsets (Windows, Linux < 5.16,
-  qemu-user) each wait gets a goroutine of its own.
+  from next, or `Err`). Until then the reader belongs to the wait, and
+  other calls on it fail with `ErrState`: cancel the context (then receive)
+  to take it back, or `Close` it. The waits share one goroutine per 127
+  readers (a libpsmsgr waitset), which ends after 10 s without waits;
+  without waitsets (Windows, Linux < 5.16, qemu-user) each wait gets a
+  goroutine of its own.
 
   ```go
   var ch <-chan psmsgr.WaitResult // the wait in progress, if any
@@ -187,7 +188,7 @@ for {
           }
           seen = res.Generation // then read
       case cmd := <-commands:
-          handle(cmd) // the wait goes on: don't use r here
+          handle(cmd) // the wait goes on: r fails with ErrState here
       }
   }
   ```

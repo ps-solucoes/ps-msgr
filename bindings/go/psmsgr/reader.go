@@ -82,8 +82,9 @@ type Reader struct {
 	h      *C.psmsgr_state_reader // nil once closed
 	closed bool
 	active int // Wait, WriterAlive and WaitChan calls in progress
-	// A WaitChan owns the reader until it delivers its result. waiter is
-	// its registration in a waitset; nil for a thread per reader.
+	// A WaitChan owns the reader until it delivers its result: every call but
+	// Close fails with ErrState meanwhile. waiter is its registration in a
+	// waitset; nil for a thread per reader.
 	async  bool
 	waiter *asyncWait
 }
@@ -126,8 +127,8 @@ func closeReader(h *C.psmsgr_state_reader) { C.psmsgr_state_reader_close(h) }
 func (r *Reader) Read(dst []byte) (_ []byte, _ Info, ok bool, _ error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.h == nil {
-		return dst, Info{}, false, ErrClosed
+	if err := r.usable("read"); err != nil {
+		return dst, Info{}, false, err
 	}
 	attached := false
 	for range readAttempts {
@@ -172,8 +173,8 @@ func (r *Reader) read(buf []byte, ni *C.psmsgr_state_info) (rc C.int, errno erro
 func (r *Reader) Peek() (_ Info, ok bool, _ error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.h == nil {
-		return Info{}, false, ErrClosed
+	if err := r.usable("peek"); err != nil {
+		return Info{}, false, err
 	}
 	var ni C.psmsgr_state_info
 	rc, errno := C.psmsgr_state_peek(r.h, &ni)
@@ -278,8 +279,8 @@ func (r *Reader) WriterAlive() (bool, error) {
 func (r *Reader) Describe() (_ ChannelDesc, ok bool, _ error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.h == nil {
-		return ChannelDesc{}, false, ErrClosed
+	if err := r.usable("describe"); err != nil {
+		return ChannelDesc{}, false, err
 	}
 	var d C.psmsgr_state_desc
 	rc, errno := C.psmsgr_state_describe_sized(r.h, &d, C.uint32_t(unsafe.Sizeof(d)))
@@ -326,16 +327,24 @@ func (r *Reader) Close() error {
 	return nil
 }
 
+// usable reports why a call may not use the handle now, if so. mu is held.
+func (r *Reader) usable(op string) error {
+	if r.closed {
+		return ErrClosed
+	}
+	if r.async {
+		return &Error{Op: op, Channel: r.name, Code: ErrState, Msg: "a WaitChan is in progress"}
+	}
+	return nil
+}
+
 // acquire takes the handle for a call that Close must not wait for.
 // A WaitChan (async) owns it until releaseAsync; other calls fail meanwhile.
 func (r *Reader) acquire(op string, async bool) (*C.psmsgr_state_reader, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
-		return nil, ErrClosed
-	}
-	if r.async {
-		return nil, &Error{Op: op, Channel: r.name, Code: ErrState, Msg: "a WaitChan is in progress"}
+	if err := r.usable(op); err != nil {
+		return nil, err
 	}
 	r.active++
 	r.async = async

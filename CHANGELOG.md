@@ -29,6 +29,9 @@ as described in [`spec/README.md`](spec/README.md).
   `PublishFunc`'s `build` runs now releases the writer lock when `PublishFunc`
   returns, not at once: reopening the channel inside `build` fails with
   `ErrWriterExists`.
+- `psmsgr` (Go): `Read`, `ReadValue`, `Peek` and `Describe` during a pending
+  `WaitChan` fail with `ErrState`, as `Wait` does; before, they used the
+  reader while the wait did.
 
 ## [1.2.0] - 2026-12-22
 
