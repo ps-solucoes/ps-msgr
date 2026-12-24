@@ -57,7 +57,7 @@ class Registration:
         self.h = h
         self.token = token
         self.callback = callback
-        # Set by the first remove() or by the event, under the lock: the set
+        # Set once the reader is out of the set, under the lock: the set
         # finds readers by address, so a later remove could unregister the
         # reader's next registration, or another reader at that address.
         self.lock = threading.Lock()
@@ -76,8 +76,10 @@ class Registration:
         with self.lock:
             if self.done:
                 return False
-            self.done = True
             rc = _native.waitset_remove(self.set.ws, self.h)
+            # Not before: a signal handler's exception would leave the reader
+            # in the set, and a later remove() would not take it out.
+            self.done = True
         if rc == _native.E_NODATA:
             return False
         if rc != _native.OK:

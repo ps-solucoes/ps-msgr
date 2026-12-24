@@ -28,9 +28,11 @@ as described in [`spec/README.md`](spec/README.md).
   reader or a writer no longer crashes the process. The call returns its
   result or raises `ValueError`.
 - `ps_msgr`: an exception from a signal handler (Ctrl-C, or `sys.exit()` on
-  `SIGTERM`) during `wait_async` no longer leaves the reader in use, which
-  could crash the process once it was closed. While a writer or a reader is
-  opened, it no longer leaves the handle open and the writer lock held.
+  `SIGTERM`) during `wait_async` no longer crashes the process once the reader
+  is closed, nor makes the cancelled wait hang without waitsets (Windows).
+  During `wait` or `writer_alive`, it no longer keeps a later `close()` from
+  closing the handle. While a writer or a reader is opened, it no longer leaves
+  the handle open and the writer lock held.
 - `psmsgr` (Go): the `psmsgr_static` build with Go 1.26 and later, which refuse
   its former linker flag.
 - `psmsgr` (Go): `Info.Age` is 0, not negative, for a timestamp ahead of the

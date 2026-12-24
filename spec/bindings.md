@@ -115,7 +115,7 @@ The rules that apply to all of them (Go differs where its section says so):
   reader counts as closed; the call in progress closes the native handle
   when it returns, and `wait` raises `ValueError` before its next slice.
   This is the way to stop a thread blocked in `wait(timeout=None)`. A
-  per-reader lock and a count of those calls in progress implement it.
+  per-reader lock and the set of those calls in progress implement it.
 - Another thread may also `close()` a reader or a writer during or just
   before any other call: the call returns its result or raises `ValueError`.
   These calls need no lock, because they keep the GIL: `close()` sets the
@@ -128,7 +128,9 @@ The rules that apply to all of them (Go differs where its section says so):
   `SIGTERM` handler) during a constructor, the constructor closes the handle,
   and with it releases the writer lock. During `wait_async`, the reader leaves
   its set and is the caller's again, in the fallback below once its thread has
-  left `wait`, within 100 ms.
+  left `wait`, within 100 ms. If the handler raises while a cancelled wait
+  takes the reader out of its set, the reader can stay busy, and in the set,
+  until `close()`, which takes it out first.
 - `wait_async` is `wait` for `asyncio` (it needs library 1.1), without a
   blocked thread per reader. It registers the reader in a waitset
   (c-api.md): one thread per set of up to 127 readers waits in

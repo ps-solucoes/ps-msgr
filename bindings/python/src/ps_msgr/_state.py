@@ -10,15 +10,17 @@ import sys
 import threading
 import time
 import warnings
+from collections.abc import Callable
 from ctypes import Array, byref, c_char, c_uint32, sizeof
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, Final, Self, cast
+from typing import Any, Final, Self, TypeVar, cast
 
 from . import _native, _waitset
 from ._errors import PayloadTooLargeError, error
 
 StrPath = str | os.PathLike[str]
+T = TypeVar("T")
 
 _U32_MAX: Final = 0xFFFF_FFFF
 # Caps finite timeouts (about 292 years) so int() never sees inf.
@@ -269,6 +271,7 @@ class StateReader:
 
     __slots__ = (
         "_buf",
+        "_closing",
         "_desc",
         "_desc_ref",
         "_h",
@@ -288,9 +291,11 @@ class StateReader:
         self._h: Any = None
         self._name = name
         self._lock = threading.Lock()
-        # Calls in progress that release the GIL (wait, writer_alive): close()
-        # leaves the handle open for the last of them to close.
-        self._users = 0
+        # Calls in progress that release the GIL (wait, writer_alive, the wait
+        # of wait_async's thread fallback): close() leaves the handle in
+        # _closing for the last of them to close.
+        self._users: set[object] = set()
+        self._closing: Any = None
         # The wait_async in progress, if any: it owns the handle.
         self._waiter: _AsyncWait | None = None
         self._info = _native.StateInfo()
@@ -323,36 +328,39 @@ class StateReader:
             raise _busy(self)
         return h
 
-    def _enter(self) -> Any:
-        with self._lock:
-            h = self._h
-            if h is None:
-                raise _closed(self)
-            if self._waiter is not None:
-                raise _busy(self)
-            self._users += 1
-            return h
+    def _call(self, f: Callable[..., T], *args: Any) -> T:
+        """``f(handle, *args)`` as a call that a ``close()`` leaves the handle
+        to."""
+        call = object()
+        try:
+            with self._lock:
+                h = self._h
+                if h is None:
+                    raise _closed(self)
+                if self._waiter is not None:
+                    raise _busy(self)
+                self._users.add(call)
+            result = f(h, *args)
+            self._leave(call)
+            return result
+        except BaseException:  # a signal handler's can come anywhere above, also in _leave
+            self._leave(call)
+            raise
 
-    def _end_async(self, waiter: _AsyncWait, enter: bool = False) -> Any:
-        """Ends ``waiter``'s ownership of the reader. With ``enter``, also
-        starts a call as ``_enter`` does and returns the handle (None if
-        closed); ``_leave`` ends that call."""
+    def _leave(self, call: object) -> None:
+        """Ends ``call``; again does nothing."""
+        with self._lock:
+            self._users.discard(call)
+            h = None if self._users else self._closing
+        if h is not None:
+            p, h.value = h.value, None
+            self._close_fn(p)
+
+    def _end_async(self, waiter: _AsyncWait) -> None:
+        """Ends ``waiter``'s ownership of the reader."""
         with self._lock:
             if self._waiter is waiter:
                 self._waiter = None
-            h = self._h
-            if not enter or h is None:
-                return None
-            self._users += 1
-            return h
-
-    def _leave(self, h: Any) -> None:
-        with self._lock:
-            self._users -= 1
-            last = self._h is None and self._users == 0
-        if last:
-            p, h.value = h.value, None
-            self._close_fn(p)
 
     def _attached(self) -> bool:
         attached = self._pending or bool(self._info.flags & _native.INFO_ATTACHED)
@@ -455,20 +463,16 @@ class StateReader:
         last = _u32("last_generation", last_generation)
         t = _timeout_ns(timeout)
         deadline = None if t is None else _clock_ns() + t
-        h = self._enter()
-        try:
-            return self._wait(h, last, deadline)
-        finally:
-            self._leave(h)
+        return self._call(self._wait, last, deadline)
 
     def _wait(
         self, h: Any, last: int, deadline: int | None, waiter: _AsyncWait | None = None
     ) -> bool:
         while True:
+            if waiter is not None and waiter.stopped:
+                return False  # also once closed: nobody would get the error
             if self._h is None:
                 raise _closed(self)
-            if waiter is not None and waiter.stopped:
-                return False
             if deadline is None:
                 ms = _WAIT_SLICE_MS
             else:
@@ -510,8 +514,8 @@ class StateReader:
                     raise _busy(self)
                 waiter.reg = _waitset.register(h, last, waiter.event)
                 if waiter.reg is None:
-                    self._users += 1  # the thread fallback: a close() leaves the handle to it
                     waiter.h = h
+                    self._users.add(waiter)  # the thread fallback: a close() leaves h to it
                 self._waiter = waiter
             if waiter.reg is None:
                 return await waiter.in_thread(t)
@@ -528,11 +532,7 @@ class StateReader:
     def writer_alive(self) -> bool:
         """Whether a writer holds the channel now. Makes syscalls; also
         reattaches if the channel file was replaced."""
-        h = self._enter()
-        try:
-            rc: int = _native.state_writer_alive(h)
-        finally:
-            self._leave(h)
+        rc: int = self._call(_native.state_writer_alive)
         if rc >= 0:
             return rc == 1
         raise error(rc, self._name)
@@ -564,13 +564,14 @@ class StateReader:
         waitset first, which can block briefly."""
         with self._lock:
             h, self._h = self._h, None
-            deferred = self._users != 0
+            if h is not None and self._users:
+                self._closing = h
             waiter = self._waiter
         if h is not None:
             self._buf = None
             if waiter is not None:
                 waiter.close()
-            if not deferred:
+            if self._closing is None:
                 p, h.value = h.value, None  # for a call that has h: see _native.py
                 self._close_fn(p)
 
@@ -640,18 +641,19 @@ class _AsyncWait:
         self.stopped = True
         h, self.h = self.h, None
         if h is not None:
+            self.reader._leave(self)
             self.reader._end_async(self)
-            self.reader._leave(h)
         elif self.reg is not None:
             self.remove()
 
     def remove(self) -> bool:
-        """Takes the reader out of the set; True if no event will come."""
+        """Takes the reader out of the set; True if no event will come. When
+        a signal handler raises first, the reader still counts as in the set,
+        and its close() takes it out."""
         assert self.reg is not None
-        try:
-            return self.reg.remove()
-        finally:
-            self.reader._end_async(self)
+        removed = self.reg.remove()
+        self.reader._end_async(self)
+        return removed
 
     def timeout(self) -> None:
         """The deadline. Only the set's thread checks the generation, and it
@@ -659,25 +661,14 @@ class _AsyncWait:
         here, as ``wait`` does at its deadline."""
         assert self.reg is not None
         r = self.reader
-        try:
-            removed = self.reg.remove()
-        except BaseException as e:
-            r._end_async(self)
-            self._complete(e)
-            return
-        if not removed:
-            return  # the event is on its way: it is the answer, and frees the reader
-        h = r._end_async(self, enter=True)
-        if h is None:  # closed meanwhile; its remove() found the reader gone
-            self._complete(_closed(r))
-            return
         result: bool | BaseException
         try:
-            result = r._wait(h, self.last, 0)
-        except BaseException as e:
+            if not self.reg.remove():
+                return  # the event is on its way: it is the answer, and frees the reader
+            r._end_async(self)
+            result = r.wait(self.last, 0)
+        except BaseException as e:  # wait_async raises it, and gives the reader back
             result = e
-        finally:
-            r._leave(h)
         self._complete(result)
 
     def close(self) -> None:
@@ -699,8 +690,8 @@ class _AsyncWait:
             try:
                 return r._wait(h, self.last, deadline, self)
             finally:
-                r._end_async(self)
-                r._leave(h)
+                r._leave(self)
+                r._end_async(self)  # last: the loop below waits for it
 
         _waitset.run_in_thread(work, self._post)
         # asyncio.wait neither cancels the future nor raises its exception.
@@ -711,9 +702,12 @@ class _AsyncWait:
             # The reader is the caller's again once the thread has left the
             # wait, within one slice (100 ms): wait for that, then cancel.
             self.stopped = True
-            while not self.future.done():
+            while r._waiter is self:
+                # The timeout: a signal handler's exception in _complete()
+                # leaves the future without a result.
                 with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.wait([self.future])
-            # Retrieved and dropped, whatever it is: a close() makes it an error.
-            self.future.exception()
+                    await asyncio.wait([self.future], timeout=0.1)
+            # Dropped, whatever it is: a close() makes it an error.
+            if not self.future.cancel():
+                self.future.exception()
             raise
