@@ -4,18 +4,24 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from conftest import WINDOWS, Helper
 
+import ps_msgr
 from ps_msgr import ErrorCode, _native
 
 
 @pytest.fixture(scope="module")
-def c_layout(helper: Path) -> dict[tuple[str, str], int]:
-    out = subprocess.run([helper, "layout"], check=True, capture_output=True, text=True).stdout
+def c_layout(helper: Helper) -> dict[tuple[str, str], int]:
+    with helper("layout") as p:
+        out, _ = p.communicate()
+    assert p.returncode == 0
     layout = {}
     for line in out.splitlines():
         kind, key, value = line.split()
@@ -78,13 +84,56 @@ def test_version_check() -> None:
             _native.check_version(bad, "lib")
 
 
+def run_import(env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    code = "import ps_msgr; print(ps_msgr._native.library_path)"
+    return subprocess.run(
+        [sys.executable, "-c", code], env=env, cwd=cwd, capture_output=True, text=True
+    )
+
+
 def test_import_fails_clearly_without_library(tmp_path: Path, child_env: dict[str, str]) -> None:
     missing = tmp_path / "libpsmsgr.so.1"
-    p = subprocess.run(
-        [sys.executable, "-c", "import ps_msgr"],
-        env={**child_env, "PSMSGR_LIBRARY": str(missing)},
-        capture_output=True,
-        text=True,
-    )
+    p = run_import({**child_env, "PSMSGR_LIBRARY": str(missing)}, tmp_path)
     assert p.returncode != 0
     assert f"ImportError: ps_msgr cannot load {missing}" in p.stderr
+
+
+def test_import_fails_clearly_on_another_file(tmp_path: Path, child_env: dict[str, str]) -> None:
+    other = tmp_path / "other"
+    other.write_text("not a library")
+    p = run_import({**child_env, "PSMSGR_LIBRARY": str(other)}, tmp_path)
+    assert p.returncode != 0
+    assert f"ImportError: ps_msgr cannot load {other}" in p.stderr
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Linux loads the library by its SONAME")
+def test_library_in_the_package(tmp_path: Path, child_env: dict[str, str]) -> None:
+    site = tmp_path / "site"
+    package = site / "ps_msgr"
+    shutil.copytree(
+        Path(ps_msgr.__file__).parent,
+        package,
+        ignore=shutil.ignore_patterns("*.dll", "__pycache__"),
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    dll = shutil.copy(_native.library_path, elsewhere / _native.WINDOWS_DLL)
+    env = {
+        **child_env,
+        "PYTHONPATH": str(site),
+        "PATH": f"{elsewhere}{os.pathsep}{child_env['PATH']}",
+    }
+    env.pop("PSMSGR_LIBRARY", None)
+
+    # Neither PATH nor the working directory is searched.
+    expected = package / _native.WINDOWS_DLL
+    p = run_import(env, elsewhere)
+    assert p.returncode != 0
+    assert f"ImportError: ps_msgr cannot load {expected}" in p.stderr
+
+    shutil.copy(dll, expected)
+    p = run_import(env, tmp_path)
+    assert p.stdout == f"{expected}\n", p.stderr
+    # PSMSGR_LIBRARY wins, also as a relative path.
+    p = run_import({**env, "PSMSGR_LIBRARY": rf".\{_native.WINDOWS_DLL}"}, elsewhere)
+    assert p.stdout == f".\\{_native.WINDOWS_DLL}\n", p.stderr

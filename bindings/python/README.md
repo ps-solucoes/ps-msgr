@@ -2,15 +2,17 @@
 
 `ps_msgr` is a `ctypes` binding of `libpsmsgr`: state channels publish the
 latest value of a payload from one writer to many readers through shared
-memory. Pure Python, no dependencies, Python 3.11 or later. The interface is
-specified in [`spec/bindings.md`](../../spec/bindings.md).
+memory. Pure Python, no dependencies, Python 3.11 or later, on Linux and
+Windows (x64). The interface is specified in
+[`spec/bindings.md`](../../spec/bindings.md).
 
 ## Install
 
-The binding needs the C library, `libpsmsgr.so.1`: on the target, install
-the `libpsmsgr1` package. Then install the binding in a virtual
-environment (Debian doesn't let `pip` install into the system Python; there
-`python3 -m venv` needs the `python3-venv` package):
+The binding needs the C library. For Windows, see [*Windows*](#windows). On
+Linux it is `libpsmsgr.so.1`: on the target, install the `libpsmsgr1` package.
+Then install the binding in a virtual environment (Debian doesn't let `pip`
+install into the system Python; there `python3 -m venv` needs the
+`python3-venv` package):
 
 ```sh
 python3 -m venv .venv
@@ -34,6 +36,9 @@ major version differs, or its minor version is older than the binding needs
 (1.1).
 
 ## Usage
+
+On Windows, set `PSMSGR_DIR` or pass `directory=` to both classes first: there
+is no default (see [*Windows*](#windows)).
 
 ```python
 import ctypes
@@ -83,24 +88,51 @@ that tells a stale writer from a dead one, and Ctrl-C.
   copies into a `bytearray` or writable `memoryview` without allocating.
   Both return `None` while there is no value.
 - `peek()` returns the generation, length and timestamp without copying.
-  `info.age_ns` is the value's age on `CLOCK_MONOTONIC`.
+  `info.age_ns` is the value's age on the library's clock (`now_ns()`).
 - `wait()` releases the GIL while it blocks. Ctrl-C raises
-  `KeyboardInterrupt` as usual.
+  `KeyboardInterrupt` as usual (on Windows within 100 ms).
 - `await r.wait_async(seen, timeout=0.5)` is `wait()` for `asyncio`. One
-  daemon thread waits for up to 127 readers (on kernels before 5.16, a
-  thread per wait instead, reused by the next wait and ended after 10 s
-  idle), so many readers need no thread each.
+  daemon thread waits for up to 127 readers (on Windows and on kernels before
+  5.16, a thread per wait instead, reused by the next wait and ended after
+  10 s idle), so many readers need no thread each.
   Cancelling the task stops the wait; until it ends, `close()` is the only
   other call allowed on the reader. Starting, cancelling or closing a wait
   can block the loop while that thread scans its readers (attaching
   channels).
 - Channels live in `/dev/shm` unless `directory=` or `$PSMSGR_DIR` says
-  otherwise.
+  otherwise. Windows has no default.
 - Errors raise `PsMsgrError` (an `OSError`) or one of its subclasses; `code`
   is the library's result code.
 - Handles are not thread-safe: use one per thread. The exception: closing
   a reader from another thread stops its `wait()` with `ValueError` within
   100 ms.
+
+## Windows
+
+Windows 11 24H2 and later, or Windows Server 2025, with a 64-bit (x64)
+Python. The C library is `psmsgr-1.dll`, in `bin\` of the release's
+`psmsgr-<version>-win-x64.zip`. In PowerShell:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install bindings\python
+$env:PSMSGR_LIBRARY = "C:\path\to\bin\psmsgr-1.dll"
+```
+
+and run programs with `.venv\Scripts\python`.
+
+- **The channel directory is required:** `directory=` or `PSMSGR_DIR`.
+  Without one, opening raises `PsMsgrError` with code `INVAL`. It must exist,
+  on a local NTFS volume.
+- **Empty it at every boot, before any process opens a channel.** Channels
+  are ordinary files there and survive a reboot, and after a power loss one
+  can hold a torn value that passes every check.
+- Access control is the directory's ACL; `mode` is validated, then ignored.
+- After a crash, the writer lock can stay held for a few seconds: retry
+  `WriterExistsError` when restarting a writer.
+
+The details are in
+[`spec/state-channel.md`, section 9](../../spec/state-channel.md#9-windows).
 
 ## Development
 
@@ -114,3 +146,7 @@ docker/run.sh bindings/python/check.sh
 `check.sh` builds and installs the wheel into a scratch directory, runs
 pytest against it with `PSMSGR_LIBRARY` pointing at `build/release`, and
 runs `ruff check` and `ruff format --check`.
+
+On a Windows host, run it in Git's `bash` after
+`cmake --workflow --preset win-release`; it tests `build/win-release` with
+the Python that `PYTHON` names (default `python`), and takes pytest from PyPI.

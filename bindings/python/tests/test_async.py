@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import CHAN, data_path
+from conftest import CHAN, WINDOWS, data_path, put_refused
 
 from ps_msgr import (
     ChannelFormatError,
@@ -32,6 +32,8 @@ from ps_msgr import (
     _native,
     _waitset,
 )
+
+NO_WAITSETS = "psmsgr_waitset_open returns NOTSUP here (no futex_waitv, or Windows)"
 
 
 def _have_waitsets() -> bool:
@@ -54,7 +56,7 @@ def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     if request.param == "threads":
         monkeypatch.setattr(_waitset, "unsupported", True)
     elif not _have_waitsets():
-        pytest.skip("psmsgr_waitset_open returns NOTSUP here (no futex_waitv)")
+        pytest.skip(NO_WAITSETS)
     return str(request.param)
 
 
@@ -117,14 +119,14 @@ def test_timeouts(mode: str, channel: tuple[StateWriter, StateReader], tmp_path:
         assert await r.wait_async(gen, 0) is False
         assert await r.wait_async(0, 0) is True
 
-        t0 = time.monotonic_ns()
+        t0 = time.perf_counter_ns()
         assert await r.wait_async(gen, 0.12) is False
         # A loop timer may run up to the clock's resolution early.
-        assert time.monotonic_ns() - t0 >= 119_000_000
+        assert time.perf_counter_ns() - t0 >= 119_000_000
         with StateReader("absent", directory=tmp_path) as none:
-            t0 = time.monotonic_ns()
+            t0 = time.perf_counter_ns()
             assert await none.wait_async(0, 0.05) is False
-            assert time.monotonic_ns() - t0 >= 49_000_000
+            assert time.perf_counter_ns() - t0 >= 49_000_000
 
         for bad in (-1, -0.001, float("nan")):
             with pytest.raises(ValueError):
@@ -298,7 +300,7 @@ def test_errors_match_wait(mode: str, tmp_path: Path) -> None:
                 await r.wait_async(0, 1)
             assert repr(e.value) == repr(sync_error(r))
 
-        os.symlink(tmp_path / "elsewhere", data_path(tmp_path, "loop"))
+        put_refused(data_path(tmp_path, "loop"))
         with StateReader("loop", directory=tmp_path) as r:
             with pytest.raises(PsMsgrError) as e:
                 await r.wait_async(0, 1)
@@ -404,6 +406,25 @@ def test_notsup_falls_back_to_threads(
     assert len(opened) == 1  # tried once
 
 
+@pytest.mark.skipif(not WINDOWS, reason="Linux has waitsets")
+def test_windows_uses_threads(
+    channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, r = channel
+    monkeypatch.setattr(_waitset, "unsupported", False)
+
+    async def main() -> None:
+        gen = w.publish(b"a")
+        task = asyncio.create_task(r.wait_async(gen, 10))
+        await asyncio.sleep(0.05)
+        assert _waitset.unsupported and _waitset._sets == []
+        assert len(wait_threads()) == 1
+        w.publish(b"b")
+        assert await task is True
+
+    run(main)
+
+
 def test_threads_are_reused(
     channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -464,7 +485,7 @@ def test_waiting_threads_do_not_keep_the_process(
 
 def test_fork_starts_over(channel: tuple[StateWriter, StateReader], tmp_path: Path) -> None:
     if not _have_waitsets():
-        pytest.skip("psmsgr_waitset_open returns NOTSUP here (no futex_waitv)")
+        pytest.skip(NO_WAITSETS)
     w, r = channel
     w.publish(b"a")
     assert run(lambda: r.wait_async(0, 1)) is True
@@ -487,7 +508,7 @@ def test_fork_during_wait(channel: tuple[StateWriter, StateReader]) -> None:
     # The child doesn't get the set's thread: closing a reader that was
     # waiting leaves the set behind instead of waiting for that thread.
     if not _have_waitsets():
-        pytest.skip("psmsgr_waitset_open returns NOTSUP here (no futex_waitv)")
+        pytest.skip(NO_WAITSETS)
     w, r = channel
 
     async def main() -> None:
@@ -551,7 +572,7 @@ def test_thread_start_fails(
     channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if not _have_waitsets():
-        pytest.skip("psmsgr_waitset_open returns NOTSUP here (no futex_waitv)")
+        pytest.skip(NO_WAITSETS)
     w, r = channel
     closed = []
     close = _native.waitset_close
@@ -588,7 +609,7 @@ def held_events(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
     """Holds each event the sets' threads report until the event is set: the
     reader is then out of the set, and remove() gets NODATA."""
     if not _have_waitsets():
-        pytest.skip("psmsgr_waitset_open returns NOTSUP here (no futex_waitv)")
+        pytest.skip(NO_WAITSETS)
     gate = threading.Event()
     deliver = _waitset._Set._deliver
 
@@ -702,7 +723,7 @@ def test_set_failure_fails_its_waits(
     channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if not _have_waitsets():
-        pytest.skip("psmsgr_waitset_open returns NOTSUP here (no futex_waitv)")
+        pytest.skip(NO_WAITSETS)
     w, r = channel
     wait = _native.waitset_wait
     broken = threading.Event()
@@ -741,7 +762,7 @@ def test_set_thread_survives_callback_error(
     channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if not _have_waitsets():
-        pytest.skip("psmsgr_waitset_open returns NOTSUP here (no futex_waitv)")
+        pytest.skip(NO_WAITSETS)
     w, r = channel
     reported: list[BaseException | None] = []
     monkeypatch.setattr(threading, "excepthook", lambda args: reported.append(args.exc_value))

@@ -6,10 +6,10 @@ runs each wait on a daemon thread that the next wait reuses."""
 
 from __future__ import annotations
 
-import ctypes
 import itertools
 import os
 import queue
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -22,7 +22,7 @@ from ._errors import error
 # Called with (status, generation, sys_errno) on the set's thread.
 Callback = Callable[[int, int, int], None]
 
-# True once psmsgr_waitset_open returned NOTSUP (no futex_waitv): callers then
+# True once psmsgr_waitset_open returned NOTSUP (no futex_waitv; Windows): callers then
 # wait on the threads of run_in_thread. Tests set it to exercise that path.
 unsupported = False
 
@@ -104,7 +104,7 @@ class _Set:
             if rc == _native.OK:
                 self._deliver(events, n.value)
             elif rc != _native.E_INTR:
-                sys_errno = ctypes.get_errno()
+                sys_errno = _native.get_errno()
                 # New waits go to other sets; this thread still serves the
                 # adds that raced the failure.
                 with _lock:
@@ -262,4 +262,5 @@ def _after_fork_in_child() -> None:
     _idle = []
 
 
-os.register_at_fork(after_in_child=_after_fork_in_child)
+if sys.platform != "win32":
+    os.register_at_fork(after_in_child=_after_fork_in_child)

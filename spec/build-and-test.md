@@ -244,7 +244,8 @@ when `PSMSGR_LIBRARY` is unset.
 CI runs, in the build container: it builds the wheel, installs it into a
 scratch directory, runs pytest against that, and then `ruff check` and
 `ruff format --check`. Warnings fail the tests, including a
-`ResourceWarning` from a handle a test forgot to close.
+`ResourceWarning` from a handle a test forgot to close. The same script is
+the Python check on Windows, in Git's `bash` (see *Windows*).
 
 `tests/interop_helper.c` is built with the C tests but is not a CTest test.
 `interop_helper layout` prints every size, offset and constant of the
@@ -534,7 +535,7 @@ works with any reader. `examples/check.sh [build-dir]` (default
 | C# Native AOT (in the C# job) | `dotnet publish` of `PsMsgr.AotSmoke` (`PublishAot=true`) with `TrimmerSingleWarn=false` (per-warning detail for library code) and IL2xxx/IL3xxx as errors (`TreatWarningsAsErrors`). Publish-time analysis only covers code the app reaches, so the smoke app MUST call every public API, including the generic helpers with a sample struct. Builds for linux-x64 and runs it, with each build of the library. |
 | CPack | Build the `.deb` for armhf, amd64 and arm64 (in the AArch64 job), each kept as an artifact. |
 | Windows cross (x86-64) | `mingw-x64` workflow preset in the build container: build with `-Werror`, the PE ABI check, and the zip as an artifact. |
-| Windows (`windows-2025`) | `win-dev` and `win-release` workflow presets on the runner, with the torture test for 10 s per variant and its counters printed from `LastTest.log` as in the AArch64 job, then the C# check on Windows. See *Windows*. |
+| Windows (`windows-2025`) | `win-dev` and `win-release` workflow presets on the runner, with the torture test for 10 s per variant and its counters printed from `LastTest.log` as in the AArch64 job, then the C# check on Windows, and the Python check on the oldest supported Python and the newest. See *Windows*. |
 
 ## Releases
 
@@ -612,7 +613,7 @@ not build the library; it builds one test caller, the static-CRT one of the
   |---|---|
   | `mingw-x64` | `RelWithDebInfo` cross build in the container, `-Werror`, PE ABI check, zip. |
   | `win-dev` | Debug build with ASan+UBSan on a Windows host; the unit and torture tests. |
-  | `win-release` | `RelWithDebInfo` on a Windows host; the unit and torture tests. The C# check runs against it. |
+  | `win-release` | `RelWithDebInfo` on a Windows host; the unit and torture tests. The C# and Python checks run against it. |
 
 - **Build outputs:** `psmsgr-1.dll`, its import libraries `libpsmsgr.dll.a`
   (mingw) and `psmsgr.lib` (MSVC, made from the module-definition file by
@@ -643,8 +644,8 @@ not build the library; it builds one test caller, the static-CRT one of the
   the UCRT's `api-ms-win-crt-*`: no `libgcc`, `libwinpthread`, `libunwind`
   or `libc++`, so the DLL needs nothing installed on a supported Windows.
   The `abidw` snapshots stay ELF-only; the struct layouts are the same as
-  on x86-64 Linux (fixed-width fields and pointers only), and the C# tests
-  compare them with `interop_helper layout` on Windows too.
+  on x86-64 Linux (fixed-width fields and pointers only), and the C# and Python
+  tests compare them with `interop_helper layout` on Windows too.
 - **Tests:** the C unit and torture tests run on Windows, adapted:
   - Another process is the test binary itself, started with
     `CreateProcessW` in a child mode, in place of `fork`, and killed with
@@ -744,7 +745,18 @@ not build the library; it builds one test caller, the static-CRT one of the
   the MSVC linker and the Windows SDK (the Visual Studio "Desktop
   development with C++" workload), which the runner image has and a Windows
   build host needs; the C library is not built with them.
-- **Not on Windows yet:** the Python and Go bindings, `interop/`,
+- **Python:** the Python check on Windows (`bindings/python/check.sh`, by
+  default on `build/win-release`) builds the wheel, installs it into a scratch
+  directory and tests it against `psmsgr-1.dll` (with `PSMSGR_LIBRARY`, as on
+  Linux), with the Python that `PYTHON` names (default `python`; it needs
+  `pip`). It takes pinned pytest and setuptools from PyPI into a scratch
+  environment. `ruff` runs on Linux only. The tests skip `fork`, `SIGALRM`
+  and waitsets (`wait_async` runs on its fallback, bindings.md). Windows
+  only: Ctrl+C as a console event, which a child process sends to a console
+  of its own; loading from the package's directory; and, after every test,
+  that no process still maps a channel file. Such a file can be removed, with
+  its directory, but not truncated.
+- **Not on Windows yet:** the Go binding, `interop/`, the check of
   `examples/` and `psmsgr-bench`.
 - **Release zip:** `psmsgr-<version>-win-x64.zip` holds
   `bin/psmsgr-1.dll`, `bin/psmsgr-dump.exe`, the libraries of *Build

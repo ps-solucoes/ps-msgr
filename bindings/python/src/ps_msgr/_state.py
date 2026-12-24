@@ -6,6 +6,7 @@ import contextlib
 import math
 import operator
 import os
+import sys
 import threading
 import time
 import warnings
@@ -27,10 +28,14 @@ _WAIT_SLICE_MS: Final = 100
 # A TOOSMALL after resizing to the described capacity means the channel was
 # replaced in between; more than a few in a row is not going to happen.
 _READ_ATTEMPTS: Final = 4
+# The clock of the deadlines. On Linux it is time.monotonic_ns's, which on Windows
+# ticks every 15.6 ms before Python 3.13: a wait could end that much early.
+_clock_ns: Final = time.perf_counter_ns
 
 
 def now_ns() -> int:
-    """CLOCK_MONOTONIC in nanoseconds: the clock of ``timestamp_ns``."""
+    """The clock of ``timestamp_ns``, in nanoseconds: ``CLOCK_MONOTONIC``, on
+    Windows the unbiased interrupt time."""
     return int(_native.now_ns())
 
 
@@ -45,7 +50,9 @@ class StateInfo:
 
     @property
     def age_ns(self) -> int:
-        return now_ns() - self.timestamp_ns
+        """0 for a timestamp ahead of ``now_ns()``, which some hardware can
+        give on Windows."""
+        return max(0, now_ns() - self.timestamp_ns)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +91,12 @@ def _encode_name(name: str) -> bytes:
 def _encode_dir(directory: StrPath | None) -> bytes | None:
     if directory is None:
         return None
-    b = os.fsencode(directory)
+    if sys.platform == "win32":
+        # os.fsencode, but always UTF-8, which the library takes: Python's legacy
+        # file system encoding (PYTHONLEGACYWINDOWSFSENCODING) is the ANSI code page.
+        b = os.fsdecode(directory).encode("utf-8", "surrogatepass")
+    else:
+        b = os.fsencode(directory)
     if b"\0" in b:
         raise ValueError("embedded null byte in directory")
     return b
@@ -121,7 +133,10 @@ def unlink(name: str, *, directory: StrPath | None = None) -> bool:
 
 class StateWriter:
     """The single writer of a channel: opens or creates it and takes the
-    writer lock. Like the C handle, not thread-safe."""
+    writer lock. Like the C handle, not thread-safe.
+
+    ``directory`` defaults to ``$PSMSGR_DIR``, else ``/dev/shm``; Windows has
+    no default, and ignores ``mode``."""
 
     __slots__ = ("_capacity", "_gen", "_gen_ref", "_h", "_name")
 
@@ -233,7 +248,8 @@ class StateWriter:
 class StateReader:
     """A reader of a channel. Opening always succeeds for a valid name: the
     reader attaches when the channel appears, and follows it when it is
-    recreated. Like the C handle, not thread-safe."""
+    recreated. Like the C handle, not thread-safe. ``directory`` as for
+    ``StateWriter``."""
 
     __slots__ = (
         "_buf",
@@ -415,7 +431,7 @@ class StateReader:
         another thread makes it raise ``ValueError`` within 100 ms."""
         last = _u32("last_generation", last_generation)
         t = _timeout_ns(timeout)
-        deadline = None if t is None else time.monotonic_ns() + t
+        deadline = None if t is None else _clock_ns() + t
         h = self._enter()
         try:
             return self._wait(h, last, deadline)
@@ -433,13 +449,13 @@ class StateReader:
             if deadline is None:
                 ms = _WAIT_SLICE_MS
             else:
-                remaining = deadline - time.monotonic_ns()
+                remaining = deadline - _clock_ns()
                 ms = min(-(-remaining // 1_000_000), _WAIT_SLICE_MS) if remaining > 0 else 0
             rc = _native.state_wait(h, last, ms)
             if rc == _native.OK:
                 return True
             if rc == _native.E_TIMEOUT:
-                if deadline is not None and (ms == 0 or time.monotonic_ns() >= deadline):
+                if deadline is not None and (ms == 0 or _clock_ns() >= deadline):
                     return False
             elif rc == _native.E_INTR:
                 _native.check_signals()
@@ -448,9 +464,9 @@ class StateReader:
 
     async def wait_async(self, last_generation: int = 0, timeout: float | None = None) -> bool:
         """``wait`` for asyncio, without a blocked thread per reader: one
-        thread waits for up to 127 readers (where the kernel lacks
-        ``futex_waitv``, a thread per wait instead, reused by the next wait
-        and ended after 10 s idle). Same arguments and result. Cancelling
+        thread waits for up to 127 readers (on Windows, and where the kernel
+        lacks ``futex_waitv``, a thread per wait instead, reused by the next
+        wait and ended after 10 s idle). Same arguments and result. Cancelling
         the task takes the reader out of the wait. Until the wait ends,
         ``close()`` is the only other call allowed on the reader (others
         raise ``RuntimeError``); it makes the wait raise ``ValueError``."""
@@ -632,7 +648,7 @@ class _AsyncWait:
         """The fallback without waitsets: ``wait`` on a daemon thread, which
         later waits reuse."""
         r = self.reader
-        deadline = None if timeout_ns is None else time.monotonic_ns() + timeout_ns
+        deadline = None if timeout_ns is None else _clock_ns() + timeout_ns
 
         def work() -> bool:
             try:

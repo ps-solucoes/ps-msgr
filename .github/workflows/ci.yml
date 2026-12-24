@@ -101,6 +101,36 @@ jobs:
           sed -n '/ Test: test_torture$/,/^"test_torture" end time/p'
           build/${{ matrix.preset }}/Testing/Temporary/LastTest.log | grep .
 
+      - name: Python 3.11, the oldest supported
+        if: matrix.preset == 'win-release'
+        id: python-oldest
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          update-environment: false
+
+      - name: Python, the newest release
+        if: matrix.preset == 'win-release'
+        id: python-newest
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+          update-environment: false
+
+      - name: Python binding on 3.11 (wheel, pytest)
+        if: matrix.preset == 'win-release'
+        shell: bash
+        env:
+          PYTHON: ${{ steps.python-oldest.outputs.python-path }}
+        run: bindings/python/check.sh
+
+      - name: Python binding on the newest release (wheel, pytest)
+        if: matrix.preset == 'win-release'
+        shell: bash
+        env:
+          PYTHON: ${{ steps.python-newest.outputs.python-path }}
+        run: bindings/python/check.sh
+
       - name: Download the Windows zip
         if: matrix.preset == 'win-release'
         uses: actions/download-artifact@v8

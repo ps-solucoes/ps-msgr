@@ -39,7 +39,7 @@ whether the writer is `stale` (alive but silent) or `writer gone`
 values.
 
 Both take `--dir DIR` for the channel directory (default `$PSMSGR_DIR`,
-else `/dev/shm`).
+else `/dev/shm`; Windows has no default).
 
 ```
 $ motor_reader
@@ -86,6 +86,18 @@ build/release/examples/csharp/MotorWriter/MotorWriter --count 30
 - **Python** runs against the installed wheel, or the source tree with
   `PYTHONPATH=bindings/python/src`. `PSMSGR_LIBRARY` points it at a
   library that isn't installed.
+  On Windows there is no default channel directory: create one and name it. In
+  PowerShell, with the DLL of the release's `psmsgr-<version>-win-x64.zip`:
+
+  ```powershell
+  $env:PSMSGR_LIBRARY = "C:\path\to\bin\psmsgr-1.dll"
+  $env:PYTHONPATH = "$PWD\bindings\python\src"
+  $env:PSMSGR_DIR = "$env:TEMP\motor"
+  mkdir $env:PSMSGR_DIR
+  python examples\python\motor_writer.py
+  ```
+
+  and `motor_reader.py` in another window, with the same variables.
 - **C#** references `bindings/csharp/PsMsgr` as a project.
   `dotnet run --project examples/csharp/MotorReader -- --count 5` runs it
   with the JIT; `check.sh` publishes it with Native AOT:

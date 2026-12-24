@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ctypes declarations for libpsmsgr.so.1 (include/psmsgr/psmsgr.h, state.h,
-waitset.h)."""
+"""ctypes declarations for libpsmsgr.so.1, on Windows psmsgr-1.dll
+(include/psmsgr/psmsgr.h, state.h, waitset.h)."""
 
 from __future__ import annotations
 
 import ctypes
 import os
+import sys
 from ctypes import (
     CDLL,
     POINTER,
@@ -21,6 +22,7 @@ from ctypes import (
 from typing import Any
 
 SONAME = "libpsmsgr.so.1"
+WINDOWS_DLL = "psmsgr-1.dll"
 VERSION_MAJOR = 1
 MIN_VERSION_MINOR = 1
 
@@ -115,16 +117,31 @@ def check_version(version: int, path: str) -> None:
         )
 
 
+# The errno of the last call that returned PSMSGR_E_SYS. On Windows the library
+# stores it as the last-error value too, and only that one reaches a Python
+# whose C runtime is not the library's (spec/c-api.md).
+if sys.platform == "win32":
+    _KEEP_ERROR = {"use_last_error": True}
+    get_errno = ctypes.get_last_error
+else:
+    _KEEP_ERROR = {"use_errno": True}
+    get_errno = ctypes.get_errno
+
+
 def _load() -> tuple[CDLL, PyDLL, str]:
-    path = os.environ.get("PSMSGR_LIBRARY") or SONAME
+    if sys.platform == "win32":
+        # By its full path: nothing is searched, neither PATH nor the working directory.
+        default = os.path.join(os.path.dirname(__file__), WINDOWS_DLL)
+        fix = f"set PSMSGR_LIBRARY to the path of {WINDOWS_DLL}"
+    else:
+        default = SONAME
+        fix = f"install libpsmsgr1, or set PSMSGR_LIBRARY to the path of {SONAME}"
+    path = os.environ.get("PSMSGR_LIBRARY") or default
     try:
         # The same library twice: PyDLL calls keep the GIL, CDLL calls release it.
-        return CDLL(path, use_errno=True), PyDLL(path, use_errno=True), path
+        return CDLL(path, **_KEEP_ERROR), PyDLL(path, **_KEEP_ERROR), path
     except OSError as e:
-        raise ImportError(
-            f"ps_msgr cannot load {path}: {e} (install libpsmsgr1, or set "
-            "PSMSGR_LIBRARY to the path of libpsmsgr.so.1)"
-        ) from e
+        raise ImportError(f"ps_msgr cannot load {path}: {e} ({fix})") from e
 
 
 _blocking, _fast, library_path = _load()

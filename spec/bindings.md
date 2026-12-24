@@ -8,8 +8,8 @@ the channel files directly and MUST NOT reimplement any part of
 [state-channel.md](state-channel.md). What they add is idiomatic types,
 error mapping, and buffer management.
 
-The C# binding runs on Linux and on Windows (x64, state-channel.md §9).
-Python and Go are Linux-only for now.
+The C# and Python bindings run on Linux and on Windows (x64,
+state-channel.md §9). Go is Linux-only for now.
 
 The rules that apply to all of them (Go differs where its section says so):
 
@@ -65,9 +65,19 @@ The rules that apply to all of them (Go differs where its section says so):
   calls `psmsgr_state_describe_sized(r, desc, sizeof(desc))`. The binding's
   tests compare every size, offset and constant with a helper compiled from
   the C headers (`tests/interop_helper.c`).
-- Loading: `ctypes` opens `$PSMSGR_LIBRARY` if set, else `libpsmsgr.so.1`.
+- Loading: `ctypes` opens `$PSMSGR_LIBRARY` if set, else `libpsmsgr.so.1`,
+  on Windows `psmsgr-1.dll` in the package's own directory, by its full path:
+  neither `PATH` nor the working directory is searched.
   A missing library, a missing symbol or an incompatible version raises
   `ImportError` at import, naming the library and what is wrong.
+- `errno` comes from `ctypes.get_errno()` (`use_errno`), on Windows from
+  `ctypes.get_last_error()` (`use_last_error`), the authoritative value there
+  (c-api.md). It is always the value that Python's `errno` module gives the
+  name: on Windows the module's `ELOOP` is `WSAELOOP` (10062), so the binding
+  translates the C runtime's (114) and keeps its text. The other values the
+  library returns are the same in both. `OSError.winerror` is `None`.
+- A directory is encoded with `os.fsencode`, on Windows always as UTF-8,
+  also where Python's legacy file system encoding is on.
 - The GIL: `wait`, the waitset's `wait`, `add` and `remove` (which wait
   for a scan) and the calls that do file system work (opening a
   writer or a reader, `writer_alive`, `unlink`) release it, so a blocking
@@ -79,12 +89,15 @@ The rules that apply to all of them (Go differs where its section says so):
 - When `wait` gets `PSMSGR_E_INTR`, the binding returns to the interpreter
   so that pending signal handlers run (`KeyboardInterrupt` is raised
   normally), then retries with the remaining time, following PEP 475.
-  Signals reach Python handlers only in the main thread.
+  Signals reach Python handlers only in the main thread. On Windows Ctrl+C
+  doesn't interrupt the call: its handler runs at the end of the slice below.
 - Timeouts are float seconds: `None` (or `math.inf`) waits indefinitely, `0`
   polls once, and a positive value is rounded up to whole milliseconds per
   call, so it never becomes a poll. `wait` waits in slices of at most
-  100 ms. A finite timeout longer than about 292 years (2^63 - 1
-  nanoseconds) is clamped to that. Negative or NaN raises `ValueError`.
+  100 ms, against a deadline on `time.perf_counter_ns`, which does not tick
+  coarsely on any system. A finite timeout longer than about 292 years
+  (2^63 - 1 nanoseconds) is clamped to that. Negative or NaN raises
+  `ValueError`.
 - Integer arguments are checked against their C type (`uint32_t`) and
   raise `ValueError` out of range, instead of being truncated by `ctypes`.
   A channel name or directory with a NUL character raises `ValueError`. The
@@ -116,7 +129,7 @@ The rules that apply to all of them (Go differs where its section says so):
     over with new sets; closing a reader there that was waiting at the
     fork leaves the parent's set behind. A set whose `wait` fails takes
     no new waits, and an error in one delivery doesn't stop its thread.
-  - Where `psmsgr_waitset_open` returns `NOTSUP` (Linux < 5.16,
+  - Where `psmsgr_waitset_open` returns `NOTSUP` (Windows, Linux < 5.16,
     qemu-user), the binding remembers it and runs each `wait_async` as
     `wait` on a daemon thread. The threads are shared and reused: a wait
     takes the most recently idle one, or starts a new one if none is idle.
@@ -185,7 +198,7 @@ class StateReader:                        # context manager
 
 @dataclass(frozen=True, slots=True)
 class StateInfo:  generation: int; length: int; timestamp_ns: int; attached: bool
-    # .age_ns property: now_ns() - timestamp_ns
+    # .age_ns property: now_ns() - timestamp_ns, 0 if that is negative
 
 @dataclass(frozen=True, slots=True)
 class Snapshot:   data: bytes; generation: int; timestamp_ns: int; attached: bool

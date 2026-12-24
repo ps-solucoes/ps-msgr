@@ -7,6 +7,17 @@ as described in [`spec/README.md`](spec/README.md).
 
 ## [Unreleased]
 
+### Added
+
+- `ps_msgr` (Python) on Windows 11 24H2 and later and Windows Server 2025,
+  x64, with `PSMSGR_LIBRARY` set to the path of `psmsgr-1.dll`. Each pending
+  `wait_async` uses a thread there.
+
+### Fixed
+
+- `ps_msgr`: `StateInfo.age_ns` is 0, not negative, when the timestamp is
+  ahead of the clock.
+
 ## [1.2.0] - 2026-12-22
 
 Library 1.2.0, now also for Windows, with no change to its functions or to
