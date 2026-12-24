@@ -63,7 +63,7 @@ jobs:
   # Windows-hosted build of the llvm-mingw release the container uses.
   windows:
     name: windows (${{ matrix.preset }})
-    # The zip of c (mingw-x64), for the NuGet package.
+    # The zip of c (mingw-x64), for the Python wheel and the NuGet package.
     needs: c
     if: ${{ !cancelled() }}
     runs-on: windows-2025
@@ -101,6 +101,13 @@ jobs:
           sed -n '/ Test: test_torture$/,/^"test_torture" end time/p'
           build/${{ matrix.preset }}/Testing/Temporary/LastTest.log | grep .
 
+      - name: Download the Windows zip
+        if: matrix.preset == 'win-release'
+        uses: actions/download-artifact@v8
+        with:
+          name: zip-win-x64
+          path: build/zip
+
       - name: Python 3.11, the oldest supported
         if: matrix.preset == 'win-release'
         id: python-oldest
@@ -117,26 +124,19 @@ jobs:
           python-version: '3.x'
           update-environment: false
 
-      - name: Python binding on 3.11 (wheel, pytest)
+      - name: Python binding on 3.11 (wheels, pytest)
         if: matrix.preset == 'win-release'
         shell: bash
         env:
           PYTHON: ${{ steps.python-oldest.outputs.python-path }}
-        run: bindings/python/check.sh
+        run: bindings/python/check.sh build/win-release build/zip/psmsgr-*-win-x64.zip
 
-      - name: Python binding on the newest release (wheel, pytest)
+      - name: Python binding on the newest release (wheels, pytest)
         if: matrix.preset == 'win-release'
         shell: bash
         env:
           PYTHON: ${{ steps.python-newest.outputs.python-path }}
-        run: bindings/python/check.sh
-
-      - name: Download the Windows zip
-        if: matrix.preset == 'win-release'
-        uses: actions/download-artifact@v8
-        with:
-          name: zip-win-x64
-          path: build/zip
+        run: bindings/python/check.sh build/win-release build/zip/psmsgr-*-win-x64.zip
 
       - name: C# binding (build, xUnit, Native AOT smoke, package)
         if: matrix.preset == 'win-release'
@@ -206,8 +206,21 @@ jobs:
       - name: Build the library (release)
         run: docker/run.sh cmake --workflow --preset release
 
-      - name: Wheel, pytest, ruff
-        run: docker/run.sh bindings/python/check.sh
+      - name: Windows zip
+        run: docker/run.sh cmake --workflow --preset mingw-x64
+
+      # The same command as in release.yml, which runs only once the tag is public.
+      - name: Wheels, pytest, ruff
+        run: >-
+          docker/run.sh bindings/python/check.sh build/release
+          build/mingw-x64/psmsgr-*-win-x64.zip
+
+      - name: Upload the wheels
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels
+          path: build/release/python/*.whl
+          if-no-files-found: error
 
   csharp:
     name: csharp

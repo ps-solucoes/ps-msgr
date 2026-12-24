@@ -8,11 +8,11 @@ Windows (x64). The interface is specified in
 
 ## Install
 
-The binding needs the C library. For Windows, see [*Windows*](#windows). On
-Linux it is `libpsmsgr.so.1`: on the target, install the `libpsmsgr1` package.
-Then install the binding in a virtual environment (Debian doesn't let `pip`
-install into the system Python; there `python3 -m venv` needs the
-`python3-venv` package):
+The binding needs the C library. On Windows the wheel carries it: see
+[*Windows*](#windows). On Linux it is `libpsmsgr.so.1`: on the target, install
+the `libpsmsgr1` package. Then install the binding in a virtual environment
+(Debian doesn't let `pip` install into the system Python; there
+`python3 -m venv` needs the `python3-venv` package):
 
 ```sh
 python3 -m venv .venv
@@ -21,11 +21,13 @@ python3 -m venv .venv
 
 and run programs with `.venv/bin/python`. Installing from the source tree
 fetches `setuptools` and needs network; on an offline target, install
-the wheel instead (see [`examples/README.md`](../../examples/README.md)).
+the wheel instead, `ps_msgr-<version>-py3-none-any.whl` of the
+[GitHub release](https://github.com/ps-solucoes/ps-msgr/releases) (see
+[`examples/README.md`](../../examples/README.md)).
 
 At import, `ps_msgr` loads `libpsmsgr.so.1` through the normal library
-search path. To use another copy, such as a build tree, set
-`PSMSGR_LIBRARY` to its path:
+search path, on Windows the `psmsgr-1.dll` inside the package. To use another
+copy, such as a build tree, set `PSMSGR_LIBRARY` to its path:
 
 ```sh
 export PSMSGR_LIBRARY=$PWD/build/release/libpsmsgr.so.1
@@ -90,36 +92,45 @@ that tells a stale writer from a dead one, and Ctrl-C.
 - `peek()` returns the generation, length and timestamp without copying.
   `info.age_ns` is the value's age on the library's clock (`now_ns()`).
 - `wait()` releases the GIL while it blocks. Ctrl-C raises
-  `KeyboardInterrupt` as usual (on Windows within 100 ms).
+  `KeyboardInterrupt` as usual (on Windows within about 100 ms).
 - `await r.wait_async(seen, timeout=0.5)` is `wait()` for `asyncio`. One
   daemon thread waits for up to 127 readers (on Windows and on kernels before
   5.16, a thread per wait instead, reused by the next wait and ended after
   10 s idle), so many readers need no thread each.
   To stop a wait, cancel its task, await it, then close the reader. Until the
-  wait ends, `close()` is the only other call allowed on the reader. Starting, cancelling or closing a wait
-  can block the loop while that thread scans its readers (attaching
-  channels).
+  wait ends, `close()` is the only other call allowed on the reader. Starting,
+  cancelling or closing a wait can block the loop while that thread scans its
+  readers (attaching channels).
 - Channels live in `/dev/shm` unless `directory=` or `$PSMSGR_DIR` says
   otherwise. Windows has no default.
 - Errors raise `PsMsgrError` (an `OSError`) or one of its subclasses; `code`
   is the library's result code.
 - Handles are not thread-safe: use one per thread. The exception: closing
-  a reader from another thread stops its `wait()` with `ValueError` within
-  100 ms.
+  a reader from another thread stops its `wait()` with `ValueError` at the end
+  of the current slice, after about 100 ms at most. A change or a timeout in
+  that slice may still be the result.
 
 ## Windows
 
 Windows 11 24H2 and later, or Windows Server 2025, with a 64-bit (x64)
-Python. The C library is `psmsgr-1.dll`, in `bin\` of the release's
-`psmsgr-<version>-win-x64.zip`. In PowerShell:
+Python. Download `ps_msgr-<version>-py3-none-win_amd64.whl` from the
+[GitHub release](https://github.com/ps-solucoes/ps-msgr/releases): it carries
+the C library, `psmsgr-1.dll`, and needs nothing else. In PowerShell:
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\pip install bindings\python
-$env:PSMSGR_LIBRARY = "C:\path\to\bin\psmsgr-1.dll"
+.venv\Scripts\pip install ps_msgr-x.y.z-py3-none-win_amd64.whl
 ```
 
-and run programs with `.venv\Scripts\python`.
+and run programs with `.venv\Scripts\python`. Installed from the source tree
+or from the `py3-none-any` wheel, the binding has no DLL: set `PSMSGR_LIBRARY`
+to the path of `bin\psmsgr-1.dll` from the release's
+`psmsgr-<version>-win-x64.zip`. To replace it with the Windows wheel, use
+`pip install --force-reinstall`: without that, `pip` keeps what is installed,
+because the version is the same.
+
+Close the programs that use `ps_msgr` before you reinstall or upgrade it, or
+`pip` leaves the old DLL behind in a `~s_msgr` folder.
 
 - **The channel directory is required:** `directory=` or `PSMSGR_DIR`.
   Without one, opening raises `PsMsgrError` with code `INVAL`. It must exist,
@@ -150,3 +161,11 @@ runs `ruff check` and `ruff format --check`.
 On a Windows host, run it in Git's `bash` after
 `cmake --workflow --preset win-release`; it tests `build/win-release` with
 the Python that `PYTHON` names (default `python`), and takes pytest from PyPI.
+
+For the Windows wheel too, give it the release zip, from the `mingw-x64` preset
+or a release. The wheels are then in `build/release/python/`:
+
+```sh
+docker/run.sh cmake --workflow --preset mingw-x64
+docker/run.sh bindings/python/check.sh build/release build/mingw-x64/psmsgr-*-win-x64.zip
+```

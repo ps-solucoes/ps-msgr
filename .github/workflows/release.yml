@@ -89,7 +89,7 @@ jobs:
       - name: Debian packages (armhf)
         run: docker/run.sh cmake --workflow --preset armhf-release
 
-      # Before the C# check (spec/build-and-test.md, Releases).
+      # Before the C# and Python checks (spec/build-and-test.md, Releases).
       - name: Windows zip
         run: docker/run.sh cmake --workflow --preset mingw-x64
 
@@ -98,12 +98,10 @@ jobs:
           docker/run.sh bindings/csharp/check.sh build/release
           build/mingw-x64/psmsgr-*-win-x64.zip
 
-      # Built from a copy, as in check.sh, so the source tree stays clean.
-      - name: Python wheel
-        run: >
-          docker/run.sh sh -c 'cp -R bindings/python "$HOME/python" &&
-          python3 -m pip wheel --quiet --no-deps --no-build-isolation
-          --wheel-dir build/release/python "$HOME/python"'
+      - name: Python wheels
+        run: >-
+          docker/run.sh bindings/python/check.sh build/release
+          build/mingw-x64/psmsgr-*-win-x64.zip
 
       - uses: actions/download-artifact@v8
         with:
