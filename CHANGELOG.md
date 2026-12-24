@@ -9,6 +9,9 @@ as described in [`spec/README.md`](spec/README.md).
 
 ### Added
 
+- `ps_msgr` (Python) on Windows 11 24H2 and later and Windows Server 2025,
+  x64, with `PSMSGR_LIBRARY` set to the path of `psmsgr-1.dll`. Each pending
+  `wait_async` uses a thread there.
 - `psmsgr` (Go) on Windows 11 24H2 and later and Windows Server 2025, x64,
   with a MinGW compiler for the UCRT, against the release's
   `psmsgr-<version>-win-x64.zip`: linked to `psmsgr-1.dll`, or statically with
@@ -16,6 +19,11 @@ as described in [`spec/README.md`](spec/README.md).
 
 ### Fixed
 
+- `ps_msgr`: `StateInfo.age_ns` is 0, not negative, when the timestamp is
+  ahead of the clock.
+- `ps_msgr`: without waitsets (Linux before 5.16), a cancelled `wait_async`
+  whose reader is closed right after raises `CancelledError`, not
+  `ValueError`.
 - `psmsgr` (Go): the `psmsgr_static` build with Go 1.26 and later, which refuse
   its former linker flag.
 - `psmsgr` (Go): `Info.Age` is 0, not negative, for a timestamp ahead of the

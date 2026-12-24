@@ -17,7 +17,9 @@ from ps_msgr import PsMsgrError, StateWriter
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--dir", help="channel directory (default: $PSMSGR_DIR, else /dev/shm)")
+    parser.add_argument(
+        "--dir", help="channel directory (default: $PSMSGR_DIR, else on Linux /dev/shm)"
+    )
     parser.add_argument("--rate", type=float, default=10.0, metavar="HZ", help="values per second")
     parser.add_argument("--count", type=int, default=0, metavar="N", help="stop after N values")
     args = parser.parse_args()

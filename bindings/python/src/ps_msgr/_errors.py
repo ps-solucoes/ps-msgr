@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import ctypes
 import os
+import sys
 from enum import IntEnum
+from errno import ELOOP
 from typing import Any
 
 from . import _native
@@ -101,6 +102,11 @@ _CLASSES: dict[int, type[PsMsgrError]] = {
 }
 
 
+# The C runtime's ELOOP on Windows, which the library returns. Python's
+# errno.ELOOP is WSAELOOP there; every other errno of the library is the same.
+_UCRT_ELOOP = 114
+
+
 def strerror(code: int) -> str:
     return (_native.strerror(code) or b"").decode()
 
@@ -116,5 +122,7 @@ def error(
     if code != _native.E_SYS:
         errno = None
     elif errno is None:
-        errno = ctypes.get_errno()
+        errno = _native.get_errno()
+    if sys.platform == "win32" and errno == _UCRT_ELOOP:
+        message, errno = os.strerror(errno), ELOOP
     return _CLASSES.get(code, PsMsgrError)(code, message, errno, filename)

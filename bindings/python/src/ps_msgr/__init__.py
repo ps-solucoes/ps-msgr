@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """ps-msgr state channels: the latest value of a payload, published by one
 writer to many readers through shared memory. A ctypes binding of
-libpsmsgr.so.1; ``$PSMSGR_LIBRARY`` overrides the library path."""
+libpsmsgr.so.1 (psmsgr-1.dll on Windows); ``$PSMSGR_LIBRARY`` overrides the
+library path."""
 
 from ._errors import (
     ChannelBusyError,
