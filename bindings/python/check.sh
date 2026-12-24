@@ -9,9 +9,9 @@
 #   docker/run.sh bindings/python/check.sh [build/<preset> [psmsgr-<version>-win-x64.zip]]
 #
 # With the release zip (of the mingw-x64 preset) it also builds the Windows wheel,
-# which carries the zip's psmsgr-1.dll. On Windows it installs that one into an empty
-# environment, as pip picks it, and runs the tests again on the DLL inside it. On
-# Linux the wheels stay in <build>/python.
+# which carries the zip's psmsgr-1.dll. On Windows it installs that one into an
+# environment of its own, over the py3-none-any one and as pip picks it, and runs the
+# tests again on the DLL inside it. On Linux the wheels stay in <build>/python.
 #
 # On Windows, in Git's bash after the win-release preset, it gets pytest and
 # setuptools from PyPI, into a scratch environment, and leaves ruff to Linux
@@ -87,7 +87,14 @@ if [ "$windows" ]; then
     unset PSMSGR_LIBRARY
     "$base" -m venv --without-pip "$tmp/empty"
     python=$tmp/empty/Scripts/python.exe
-    pip install --quiet --no-index --find-links "$dist" ps-msgr
+    # The other wheel has no DLL, and its ImportError names the command that helps.
+    pip install --quiet --no-index "$dist"/*-none-any.whl
+    if "$python" -I -c "import ps_msgr" 2>"$tmp/err" || ! grep -qF "pip install --force-reinstall" "$tmp/err"; then
+        cat "$tmp/err" >&2
+        echo "check.sh: expected an ImportError that says how to install the Windows wheel" >&2
+        exit 1
+    fi
+    pip install --quiet --no-index --force-reinstall "$dist"/*-none-win_amd64.whl
     # -I: neither the working directory nor PYTHONPATH.
     "$python" -I - "$tmp" <<'EOS'
 import sys
@@ -98,6 +105,8 @@ with StateWriter("chan", 8, directory=sys.argv[1]) as w, StateReader("chan", dir
     assert r.wait(timeout=1) and r.read().data == b"value"
 print("the installed wheel works with", _native.library_path)
 EOS
+    # With both wheels to choose from, pip must pick the Windows one: the other has no DLL.
+    pip install --quiet --no-index --force-reinstall --find-links "$dist" ps-msgr
     PYTHONPATH="$tmp/empty/Lib/site-packages" "$tmp/venv/Scripts/python.exe" -m pytest -ra tests
     exit
 fi

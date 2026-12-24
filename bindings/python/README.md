@@ -125,7 +125,12 @@ python -m venv .venv
 and run programs with `.venv\Scripts\python`. Installed from the source tree
 or from the `py3-none-any` wheel, the binding has no DLL: set `PSMSGR_LIBRARY`
 to the path of `bin\psmsgr-1.dll` from the release's
-`psmsgr-<version>-win-x64.zip`.
+`psmsgr-<version>-win-x64.zip`. To replace it with the Windows wheel, use
+`pip install --force-reinstall`: without that, `pip` keeps what is installed,
+because the version is the same.
+
+Close the programs that use `ps_msgr` before you reinstall or upgrade it, or
+`pip` leaves the old DLL behind in a `~s_msgr` folder.
 
 - **The channel directory is required:** `directory=` or `PSMSGR_DIR`.
   Without one, opening raises `PsMsgrError` with code `INVAL`. It must exist,

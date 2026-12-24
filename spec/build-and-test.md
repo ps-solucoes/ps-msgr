@@ -767,10 +767,12 @@ not build the library; it builds one test caller, the static-CRT one of the
   of its own; loading from the package's directory; and, after every test,
   that no process still maps a channel file. Such a file can be removed, with
   its directory, but not truncated. Given the zip (in CI, the `mingw-x64` job's
-  artifact), the check then lets `pip` choose between the two wheels, without
-  an index, for an empty environment, exchanges a value there with
-  `PSMSGR_LIBRARY` unset, and runs the tests again on the DLL in that
-  environment, without the ones that need `interop_helper`.
+  artifact), the check then installs the `py3-none-any` wheel into an
+  environment of its own, with `PSMSGR_LIBRARY` unset, where the import must
+  fail and name `pip install --force-reinstall`. It installs the Windows wheel
+  over it with that command and exchanges a value. Last, it lets `pip` choose
+  between the two wheels, without an index, and runs the tests again on the
+  DLL it installed, without the ones that need `interop_helper`.
 - **Go:** `bindings/go/check.sh`, by default on `build/win-release`, runs
   `go vet` and the tests with the preset's llvm-mingw as the C compiler:
   linked to `psmsgr-1.dll`, which is copied beside the test executable (also

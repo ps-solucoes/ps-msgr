@@ -132,7 +132,11 @@ def _load() -> tuple[CDLL, PyDLL, str]:
     if sys.platform == "win32":
         # By its full path: nothing is searched, neither PATH nor the working directory.
         default = os.path.join(os.path.dirname(__file__), WINDOWS_DLL)
-        fix = f"install the win_amd64 wheel, or set PSMSGR_LIBRARY to the path of {WINDOWS_DLL}"
+        # pip keeps an installed py3-none-any wheel of the same version unless forced.
+        fix = (
+            "install the win_amd64 wheel with pip install --force-reinstall, or set "
+            f"PSMSGR_LIBRARY to the path of {WINDOWS_DLL}"
+        )
     else:
         default = SONAME
         fix = f"install libpsmsgr1, or set PSMSGR_LIBRARY to the path of {SONAME}"
