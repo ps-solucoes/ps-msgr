@@ -546,9 +546,13 @@ before the C# check, which gets its zip, so that the `.nupkg` carries
 `psmsgr-1.dll`. A
 second job runs the `release` workflow
 preset on an AArch64 runner (`ubuntu-24.04-arm`) for the arm64 `.deb`
-packages, tests included. The first job then creates the GitHub release
-for the tag: its notes are the tag's section of `CHANGELOG.md`, and it
-carries the `.deb` packages for amd64, arm64 and armhf, the Windows zip,
+packages, tests included. A third job, `.github/ci-passed.sh`, waits for the
+`ci` run of the push to `main` that carried the tag's commit, and passes only
+if that run did: this is the release gate. If the run failed or was cancelled
+(the next push to `main` cancels it), or none appears within 5 minutes,
+nothing is published, and the job's error says what to do. Once the other two
+have passed, the first job creates the GitHub release for the tag: its notes
+are the tag's section of `CHANGELOG.md`, and it carries the `.deb` packages for amd64, arm64 and armhf, the Windows zip,
 the `.nupkg` and the `.whl`. The Go
 binding is released by its own `bindings/go/v<version>` tag, from which
 `go get` fetches it.
