@@ -569,8 +569,8 @@ No dependencies beyond the standard library. Released with tags
 - Payload bytes pass to C in place: Go memory without Go pointers, as cgo
   requires. They may be part of a variable that does hold some, such as a
   field beside a `*Writer`: the call's argument is spelled `&b[0]`, for which
-  cgo checks only `b`, not the whole variable. Names and directories are copied to C strings (`C.CString`),
-  only when opening and in `Unlink`.
+  cgo checks only `b`, not the whole variable. Names and directories are
+  copied to C strings (`C.CString`), only when opening and in `Unlink`.
 - `errno` comes from cgo's two-result call form, for the calls that can
   return `PSMSGR_E_SYS`. `Error.Errno` holds package `syscall`'s value for
   that name (`syscall.ENOENT`). On Linux that is the C value. On Windows a
