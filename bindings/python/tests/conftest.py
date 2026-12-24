@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -61,6 +62,18 @@ def no_channel_left_open(tmp_path: Path) -> Iterator[None]:
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.01)
+
+
+def interrupt(monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> None:
+    """Makes a call end like one during which a signal came whose handler
+    raises: it has its effect, and its result is lost."""
+    call = getattr(owner, name)
+
+    def interrupted(*args: Any) -> None:
+        call(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(owner, name, interrupted)
 
 
 Helper = Callable[..., "subprocess.Popen[str]"]

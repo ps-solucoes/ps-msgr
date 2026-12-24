@@ -91,20 +91,18 @@ class WaitsetEvent(Structure):
     ]
 
 
-class Writer(Structure):
-    """Opaque psmsgr_state_writer."""
+class WriterPtr(c_void_p):
+    """``psmsgr_state_writer *``. NULL once the writer is closed (see below)."""
 
 
-class Reader(Structure):
-    """Opaque psmsgr_state_reader."""
+class ReaderPtr(c_void_p):
+    """``psmsgr_state_reader *``. NULL once the reader is closed."""
 
 
 class Waitset(Structure):
     """Opaque psmsgr_waitset."""
 
 
-WriterPtr = POINTER(Writer)
-ReaderPtr = POINTER(Reader)
 WaitsetPtr = POINTER(Waitset)
 
 
@@ -166,6 +164,15 @@ def _fn(lib: CDLL, name: str, restype: Any, *argtypes: Any) -> Any:
 # threads reacquiring can take a whole switch interval. Calls that block
 # (wait, and the waitset's add and remove, which wait for its scan) or do file
 # system work (open, unlink, writer_alive) release it.
+#
+# Keeping it is also what makes a close() from another thread safe. close() sets
+# the WriterPtr or ReaderPtr to NULL, then frees the handle: a call that took the
+# object just before passes NULL, which the library refuses with INVAL. From
+# reading the pointer to the call, ctypes runs no Python code: it converts the
+# other arguments (None, bytes, int, byref(); a buffer is a byref() by then) in
+# C, and the collector, whose finalizers are Python code, runs only between
+# bytecodes. Python 3.11 can also collect at an allocation; the only one there
+# that can start it is the thread state's dict, in a thread's first call.
 version = _fn(_fast, "psmsgr_version", c_uint32)
 check_version(version(), library_path)
 

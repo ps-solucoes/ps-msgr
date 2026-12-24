@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import CHAN, WINDOWS, data_path, put_refused
+from conftest import CHAN, WINDOWS, data_path, interrupt, put_refused
 
 from ps_msgr import (
     ChannelFormatError,
@@ -30,6 +30,7 @@ from ps_msgr import (
     StateReader,
     StateWriter,
     _native,
+    _state,
     _waitset,
 )
 
@@ -743,6 +744,330 @@ def test_cancel_drops_raced_event(
     run(main)
 
 
+def test_interrupted_add(
+    channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not _have_waitsets():
+        pytest.skip(NO_WAITSETS)
+    w, r = channel
+    monkeypatch.setattr(_waitset, "_sets", [])
+
+    async def main() -> None:
+        gen = w.publish(b"a")
+        with monkeypatch.context() as m:
+            interrupt(m, _native, "waitset_add")
+            with pytest.raises(KeyboardInterrupt):
+                await r.wait_async(gen, 10)
+        assert registered() == 0
+        assert _native.waitset_remove(_waitset._sets[0].ws, r._h) == _native.E_NODATA
+        assert r.peek().generation == gen  # the reader is the caller's again
+
+    run(main)
+
+
+def test_interrupted_add_with_event(
+    held_events: threading.Event,
+    channel: tuple[StateWriter, StateReader],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w, r = channel
+    add = _native.waitset_add
+
+    def interrupted_after_event(*args: Any) -> None:
+        add(*args)
+        time.sleep(0.05)  # the set's thread has the event by now; the test holds either way
+        raise KeyboardInterrupt
+
+    async def main() -> None:
+        gen = w.publish(b"a")
+        with monkeypatch.context() as m:
+            m.setattr(_native, "waitset_add", interrupted_after_event)
+            with pytest.raises(KeyboardInterrupt):
+                await r.wait_async(0)
+        assert registered() == 0
+        held_events.set()  # its wait is gone: dropped, and the set goes on
+        task = asyncio.create_task(r.wait_async(gen, 10))
+        await asyncio.sleep(0.05)
+        w.publish(b"b")
+        assert await task is True
+
+    run(main)
+
+
+def test_interrupted_thread_start(
+    mode: str, channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, r = channel
+    threads: list[threading.Thread] = []
+
+    class Interrupted(threading.Thread):
+        def start(self) -> None:
+            super().start()
+            threads.append(self)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(_waitset, "_sets", [])
+
+    async def main() -> None:
+        gen = w.publish(b"a")
+        with monkeypatch.context() as m:
+            m.setattr(_waitset.threading, "Thread", Interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                await r.wait_async(gen, 10)
+        threads[0].join(5)
+        assert not threads[0].is_alive()  # its set is closed, or its wait abandoned
+        task = asyncio.create_task(r.wait_async(gen, 10))
+        await asyncio.sleep(0.05)
+        w.publish(b"b")
+        assert await task is True
+
+    run(main)
+
+
+def test_interrupted_timer(
+    channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not _have_waitsets():
+        pytest.skip(NO_WAITSETS)
+    w, r = channel
+
+    async def main() -> None:
+        gen = w.publish(b"a")
+        with monkeypatch.context() as m:
+            interrupt(m, asyncio.get_running_loop(), "call_later")
+            with pytest.raises(KeyboardInterrupt):
+                await r.wait_async(gen, 0.05)
+        assert registered() == 0
+        assert r.peek().generation == gen  # the reader is the caller's again
+        await asyncio.sleep(0.1)  # the timer that was set finds nothing to do
+
+    run(main)
+
+
+class InterruptedLock:
+    """A lock whose first release is interrupted, once it is done."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.interrupted = False
+
+    def __enter__(self) -> None:
+        self.lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.lock.release()
+        if not self.interrupted:
+            self.interrupted = True
+            raise KeyboardInterrupt
+
+
+def test_interrupted_lock_release(
+    mode: str, channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, r = channel
+    monkeypatch.setattr(_waitset, "_sets", [])
+
+    async def main() -> None:
+        gen = w.publish(b"a")
+        for owner in (_waitset, r):
+            with monkeypatch.context() as m:
+                m.setattr(owner, "_lock", InterruptedLock())
+                with pytest.raises(KeyboardInterrupt):
+                    await r.wait_async(gen, 10)
+            assert registered() == 0 and not r._users
+            assert r.peek().generation == gen  # the reader is the caller's again
+
+    run(main)
+
+
+def test_interrupted_thread_wait(
+    channel: tuple[StateWriter, StateReader], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_waitset, "unsupported", True)
+    w, _ = channel
+    gen = w.publish(b"a")
+    r = StateReader(CHAN, directory=tmp_path)
+    in_wait = threading.Event()
+    closed_in_wait: list[bool] = []
+    wait, close = _native.state_wait, StateReader._close_fn
+
+    def recording_wait(*args: Any) -> int:
+        in_wait.set()
+        rc: int = wait(*args)
+        in_wait.clear()
+        return rc
+
+    def recording_close(h: object) -> None:
+        closed_in_wait.append(in_wait.is_set())
+        close(h)
+
+    def interrupted_in_wait(*args: Any) -> None:
+        run_in_thread(*args)
+        assert in_wait.wait(5)
+        raise KeyboardInterrupt
+
+    run_in_thread = _waitset.run_in_thread
+    monkeypatch.setattr(_native, "state_wait", recording_wait)
+    monkeypatch.setattr(StateReader, "_close_fn", staticmethod(recording_close))
+
+    reported: list[dict[str, Any]] = []
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _, context: reported.append(context))
+        with monkeypatch.context() as m:
+            m.setattr(_waitset, "run_in_thread", interrupted_in_wait)
+            with pytest.raises(KeyboardInterrupt):
+                await r.wait_async(gen, 10)
+        r.close()  # leaves the handle to the thread
+        await until(lambda: not wait_threads())
+
+    run(main)
+    assert closed_in_wait == [False] and not r._users
+    gc.collect()
+    assert reported == []
+
+
+def interrupt_entry(monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> None:
+    """Like a signal handler that raises as the next call of ``owner.name`` starts."""
+    call = getattr(owner, name)
+
+    def interrupted(*args: Any) -> None:
+        monkeypatch.setattr(owner, name, call)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(owner, name, interrupted)
+
+
+# As Registration.remove() starts, and just before its native call.
+@pytest.mark.parametrize(
+    ("owner", "name"), [(_waitset.Registration, "remove"), (_native, "waitset_remove")]
+)
+def test_interrupted_cancel(
+    owner: object, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not _have_waitsets():
+        pytest.skip(NO_WAITSETS)
+    rcs = removals(monkeypatch)
+
+    async def main() -> None:
+        with StateWriter(CHAN, 8, directory=tmp_path) as w:
+            gen = w.publish(b"a")
+            r = StateReader(CHAN, directory=tmp_path)
+
+            async def wait() -> None:
+                with pytest.raises(KeyboardInterrupt):
+                    await r.wait_async(gen)
+
+            task = asyncio.create_task(wait())
+            await asyncio.sleep(0.02)
+            interrupt_entry(monkeypatch, owner, name)
+            task.cancel()
+            await task
+            assert rcs == [] and registered() == 1
+            with pytest.raises(RuntimeError, match="busy"):
+                r.peek()  # still in the set
+            r.close()
+            assert rcs == [_native.OK] and registered() == 0
+
+    run(main)
+
+
+def test_interrupted_timeout(
+    channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not _have_waitsets():
+        pytest.skip(NO_WAITSETS)
+    w, r = channel
+    rcs = removals(monkeypatch)
+
+    async def main() -> None:
+        gen = w.publish(b"a")
+        interrupt_entry(monkeypatch, _native, "waitset_remove")
+        with pytest.raises(KeyboardInterrupt):
+            await r.wait_async(gen, 0.02)
+        assert rcs == [_native.OK] and registered() == 0
+        assert r.peek().generation == gen  # the reader is the caller's again
+
+    run(main)
+
+
+@pytest.mark.parametrize("cancelled", ["before", "after"])
+def test_interrupted_thread_result(
+    cancelled: str, channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The future never gets the thread's result: a cancelled wait ends all the same.
+    monkeypatch.setattr(_waitset, "unsupported", True)
+    w, r = channel
+    gen = w.publish(b"a")
+    loop = asyncio.new_event_loop()
+    try:
+        task = loop.create_task(r.wait_async(gen))
+        loop.run_until_complete(asyncio.sleep(0.02))
+        interrupt_entry(monkeypatch, _state._AsyncWait, "_complete")
+        if cancelled == "before":
+            task.cancel()
+        else:
+            w.publish(b"b")
+        with pytest.raises(KeyboardInterrupt):
+            loop.run_until_complete(asyncio.sleep(5))
+        if cancelled == "after":
+            task.cancel()
+        loop.run_until_complete(asyncio.wait([task], timeout=2))
+        assert task.cancelled()
+        assert r.peek() is not None  # the reader is the caller's again
+    finally:
+        loop.close()
+
+
+@pytest.mark.parametrize("point", ["enter", "leave"])
+@pytest.mark.parametrize("call", ["wait", "writer_alive", "timeout"])
+def test_interrupted_call(
+    call: str, point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The call no longer counts as in progress: the reader is not busy, and
+    # close() closes the handle.
+    if call == "timeout" and not _have_waitsets():
+        pytest.skip(NO_WAITSETS)
+    closed: list[object] = []
+    close = StateReader._close_fn
+
+    def recording_close(h: object) -> None:
+        closed.append(h)
+        close(h)
+
+    monkeypatch.setattr(StateReader, "_close_fn", staticmethod(recording_close))
+
+    async def main() -> None:
+        with StateWriter(CHAN, 8, directory=tmp_path) as w:
+            gen = w.publish(b"a")
+            r = StateReader(CHAN, directory=tmp_path)
+
+            def interrupt_call() -> None:
+                if point == "enter":
+                    monkeypatch.setattr(r, "_lock", InterruptedLock())
+                else:
+                    interrupt_entry(monkeypatch, StateReader, "_leave")
+
+            if call == "timeout":  # wait_async's check at its deadline
+                asyncio.get_running_loop().call_later(0.02, interrupt_call)
+            else:
+                interrupt_call()
+            with pytest.raises(KeyboardInterrupt):
+                if call == "wait":
+                    r.wait(gen, 0)
+                elif call == "writer_alive":
+                    r.writer_alive()
+                else:
+                    await r.wait_async(gen, 0.1)
+            assert await r.wait_async(gen, 0.001) is False
+            assert closed == []
+            r.close()
+            assert len(closed) == 1 and closed[0]
+
+    run(main)
+
+
 def test_set_failure_fails_its_waits(
     channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -796,16 +1121,12 @@ def test_set_thread_survives_callback_error(
         raise ValueError("callback failed")
 
     gen = w.publish(b"a")
-    h = r._enter()
-    try:
-        assert _waitset.register(h, gen, broken) is not None
-        w.publish(b"b")
-        deadline = time.monotonic() + 5
-        while not reported:
-            assert time.monotonic() < deadline
-            time.sleep(0.005)
-    finally:
-        r._leave(h)
+    assert _waitset.register(r._h, gen, broken) is not None
+    w.publish(b"b")
+    deadline = time.monotonic() + 5
+    while not reported:
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
     assert isinstance(reported[0], ValueError)
     assert _waitset._sets[0].thread is not None and _waitset._sets[0].thread.is_alive()
 
