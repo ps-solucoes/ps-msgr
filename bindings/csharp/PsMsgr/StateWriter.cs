@@ -5,7 +5,8 @@ namespace PsMsgr;
 
 /// <summary>
 /// The single writer of a channel: opens or creates it and takes the writer lock.
-/// Like the C handle, not thread-safe.
+/// Like the C handle, not thread-safe, except that another thread may call
+/// <see cref="Dispose"/> while no <see cref="WriteScope"/> is open.
 /// </summary>
 public sealed unsafe class StateWriter : IDisposable
 {
@@ -63,7 +64,7 @@ public sealed unsafe class StateWriter : IDisposable
     {
         get
         {
-            Handle();
+            Check();
             return _capacity;
         }
     }
@@ -72,12 +73,18 @@ public sealed unsafe class StateWriter : IDisposable
     /// <see cref="PsMsgrError.TooBig"/> if it exceeds <see cref="Capacity"/>.</summary>
     public uint Publish(ReadOnlySpan<byte> data)
     {
-        IntPtr h = Handle();
+        IntPtr h = AddRef();
         uint gen;
         int rc;
-        fixed (byte* p = data)
-            rc = Native.psmsgr_state_publish(h, p, (uint)data.Length, &gen);
-        GC.KeepAlive(this);
+        try
+        {
+            fixed (byte* p = data)
+                rc = Native.psmsgr_state_publish(h, p, (uint)data.Length, &gen);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc != Native.Ok)
             throw PsMsgrException.FromResult(rc, _name);
         return gen;
@@ -88,12 +95,18 @@ public sealed unsafe class StateWriter : IDisposable
     /// <c>[StructLayout]</c> that matches the readers' definition.</summary>
     public uint Publish<T>(in T value) where T : unmanaged
     {
-        IntPtr h = Handle();
+        IntPtr h = AddRef();
         uint gen;
         int rc;
-        fixed (T* p = &value)
-            rc = Native.psmsgr_state_publish(h, p, (uint)sizeof(T), &gen);
-        GC.KeepAlive(this);
+        try
+        {
+            fixed (T* p = &value)
+                rc = Native.psmsgr_state_publish(h, p, (uint)sizeof(T), &gen);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc != Native.Ok)
             throw PsMsgrException.FromResult(rc, _name);
         return gen;
@@ -104,10 +117,17 @@ public sealed unsafe class StateWriter : IDisposable
     /// scope without a commit aborts it, and readers never see the partial value.</summary>
     public WriteScope Begin()
     {
-        IntPtr h = Handle();
+        IntPtr h = AddRef();
         void* buf;
-        int rc = Native.psmsgr_state_begin(h, &buf);
-        GC.KeepAlive(this);
+        int rc;
+        try
+        {
+            rc = Native.psmsgr_state_begin(h, &buf);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc != Native.Ok)
             throw PsMsgrException.FromResult(rc, _name);
         _scope = ++_lastScope;
@@ -116,7 +136,7 @@ public sealed unsafe class StateWriter : IDisposable
 
     internal void CheckScope(ulong scope)
     {
-        Handle();
+        Check();
         if (scope == 0 || scope != _scope)
             throw new InvalidOperationException("the write scope has ended");
     }
@@ -126,9 +146,17 @@ public sealed unsafe class StateWriter : IDisposable
         CheckScope(scope);
         if (length < 0)
             throw new ArgumentOutOfRangeException(nameof(length), length, "must not be negative");
+        IntPtr h = AddRef();
         uint gen;
-        int rc = Native.psmsgr_state_commit(_handle.DangerousGetHandle(), (uint)length, &gen);
-        GC.KeepAlive(this);
+        int rc;
+        try
+        {
+            rc = Native.psmsgr_state_commit(h, (uint)length, &gen);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc != Native.Ok)
             throw PsMsgrException.FromResult(rc, _name);
         _scope = 0;
@@ -137,24 +165,50 @@ public sealed unsafe class StateWriter : IDisposable
 
     internal void Abort(ulong scope)
     {
-        // Closing the writer has aborted the begin already.
-        if (_handle.IsClosed || scope == 0 || scope != _scope)
+        if (scope == 0 || scope != _scope)
             return;
         _scope = 0;
-        int rc = Native.psmsgr_state_abort(_handle.DangerousGetHandle());
-        GC.KeepAlive(this);
+        IntPtr h;
+        try
+        {
+            h = AddRef();
+        }
+        catch (ObjectDisposedException)
+        {
+            return; // closing the writer has aborted the begin already
+        }
+        int rc;
+        try
+        {
+            rc = Native.psmsgr_state_abort(h);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc != Native.Ok)
             throw PsMsgrException.FromResult(rc, _name);
     }
 
     /// <summary>Releases the writer lock; the channel and its last value remain.
-    /// Aborts an open <see cref="WriteScope"/>.</summary>
+    /// Aborts an open <see cref="WriteScope"/>, whose buffer must not be written to from
+    /// then on. During a call on another thread, that call returns its result or throws
+    /// <see cref="ObjectDisposedException"/>, and the lock is released when it returns.</summary>
     public void Dispose() => _handle.Dispose();
 
-    private IntPtr Handle()
+    private void Check()
     {
         if (_handle.IsClosed)
             throw new ObjectDisposedException(nameof(StateWriter));
+    }
+
+    // For every native call, since another thread may dispose the writer during it: the
+    // native handle stays open until the matching DangerousRelease. Throws if disposed.
+    private IntPtr AddRef()
+    {
+        Check();
+        bool added = false;
+        _handle.DangerousAddRef(ref added);
         return _handle.DangerousGetHandle();
     }
 }

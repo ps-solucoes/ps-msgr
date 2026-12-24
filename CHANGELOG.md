@@ -20,6 +20,10 @@ as described in [`spec/README.md`](spec/README.md).
   its former linker flag.
 - `psmsgr` (Go): `Info.Age` is 0, not negative, for a timestamp ahead of the
   clock.
+- `PsMsgr`: a `Dispose` from another thread during or just before a call on a
+  reader or a writer no longer crashes the process. The call returns its
+  result or throws `ObjectDisposedException`.
+- `PsMsgr`: `TryRead<T>` with a large struct no longer overflows the stack.
 
 ## [1.2.0] - 2026-12-22
 
