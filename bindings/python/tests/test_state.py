@@ -831,7 +831,7 @@ def test_signal_handler_cannot_use_the_waiting_reader(tmp_path: Path) -> None:
         StateReader(CHAN, directory=tmp_path) as r,
     ):
         gen = w.publish(b"a")
-        old = _alarm(lambda signum, frame: r.read(), 0.02)
+        old = _alarm(lambda signum, frame: r.read(), 0.02, 0.02)
         try:
             with pytest.raises(RuntimeError, match="busy"):
                 r.wait(gen, 10)

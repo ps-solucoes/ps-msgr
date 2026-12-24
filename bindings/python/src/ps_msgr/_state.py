@@ -475,9 +475,11 @@ class StateReader:
         resumes with the remaining time (PEP 475). A ``close()`` from
         another thread makes it raise ``ValueError`` at the end of the current
         slice of about 100 ms, unless a change or the timeout in that slice
-        ends it first. Until it returns, ``close()`` is the only other call
-        allowed on the reader, also from a signal handler (others raise
-        ``RuntimeError``)."""
+        ends it first; until ``wait`` returns, any other call from there
+        raises ``RuntimeError``. A signal handler must not use the reader its
+        own thread is waiting on, nor close it, which can deadlock: to stop the
+        wait, raise from the handler, or set a flag and check it between waits
+        with a timeout. Close the reader after the wait."""
         last = _u32("last_generation", last_generation)
         t = _timeout_ns(timeout)
         deadline = None if t is None else _clock_ns() + t

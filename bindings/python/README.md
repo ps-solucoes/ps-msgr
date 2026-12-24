@@ -106,11 +106,14 @@ that tells a stale writer from a dead one, and Ctrl-C.
 - Errors raise `PsMsgrError` (an `OSError`) or one of its subclasses; `code`
   is the library's result code.
 - Handles are not thread-safe: use one per thread. While one thread is in
-  `wait()`, other calls on that reader raise `RuntimeError`, also from a
-  signal handler. The exception: closing
-  a reader from another thread stops its `wait()` with `ValueError` at the end
-  of the current slice, after about 100 ms at most. A change or a timeout in
-  that slice may still be the result.
+  `wait()`, other calls on that reader raise `RuntimeError`. The exception:
+  closing a reader from another thread stops its `wait()` with `ValueError` at
+  the end of the current slice, after about 100 ms at most. A change or a
+  timeout in that slice may still be the result.
+- A signal handler must not use the reader its own thread is waiting on, nor
+  close it: `close()` can deadlock there. To stop the wait, raise from the
+  handler, or set a flag and check it between waits with a timeout. Close the
+  reader after the wait.
 
 ## Windows
 

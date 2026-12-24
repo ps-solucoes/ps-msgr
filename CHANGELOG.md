@@ -27,7 +27,9 @@ as described in [`spec/README.md`](spec/README.md).
   `writer_alive`, every other call on that reader except closing it fails with
   `RuntimeError`, `InvalidOperationException` or `ErrState`, as it did during
   an asynchronous wait. Before, both used the reader at once, which could end
-  the process with a SIGSEGV.
+  the process with a SIGSEGV. In Python this includes a signal handler that
+  calls `peek()` or `read()` on the reader its own thread is waiting on, which
+  worked before.
 - `ps_msgr`, `PsMsgr` and `psmsgr` (Go) on Windows: opening and `unlink`
   without a channel directory say so, instead of "invalid argument".
 

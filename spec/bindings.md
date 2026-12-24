@@ -127,9 +127,7 @@ The rules that apply to all of them (Go differs where its section says so):
 - Handles close deterministically with `close()` or `with`. `__del__`
   closes a forgotten handle and emits a `ResourceWarning`, like an unclosed
   file. Calls on a closed handle raise `ValueError`. Like the C handles,
-  the objects are not thread-safe: use one per thread. A signal handler that
-  runs during `wait` counts as another thread: its calls on that reader raise
-  `RuntimeError`, except `close()`.
+  the objects are not thread-safe: use one per thread.
 - The exception is `close()`. Another thread may close a reader during `wait` or
   `writer_alive`, which release the GIL. `close()` returns at once and the
   reader counts as closed; the call in progress closes the native handle
@@ -146,6 +144,12 @@ The rules that apply to all of them (Go differs where its section says so):
   turns into that `ValueError` if the handle is closed. On a free-threaded
   Python this doesn't hold: there, no `publish`, `read`, `read_into`, `peek`
   or `describe` may run during a `close()` from another thread.
+- A signal handler must not use a reader that its own thread is waiting on,
+  in `wait` or `wait_async`. `read`, `read_into`, `peek` and `describe` raise
+  `RuntimeError` there. `close()`, `wait` and `writer_alive` can deadlock,
+  because the thread may hold the reader's lock at that moment. To stop the
+  wait, the handler raises, or sets a flag that the program checks between
+  waits with a timeout. The program closes the reader after the wait.
 - When a signal handler raises (`KeyboardInterrupt`, or `SystemExit` from a
   `SIGTERM` handler) during a constructor, the constructor closes the handle,
   and with it releases the writer lock. During `wait_async`, the reader leaves
