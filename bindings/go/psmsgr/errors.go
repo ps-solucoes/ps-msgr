@@ -38,7 +38,7 @@ type Error struct {
 	Op      string        // the call, e.g. "open writer", "publish"
 	Channel string        // the channel name
 	Code    Code          // the result code
-	Errno   syscall.Errno // the system error for ErrSys, else 0
+	Errno   syscall.Errno // the system error for ErrSys, else 0; see Unwrap
 	Msg     string        // the binding's own detail; empty: the code's text
 }
 
@@ -71,7 +71,8 @@ func (e *Error) Is(target error) bool {
 }
 
 // Unwrap returns the Errno, if any, so that errors.Is(err, fs.ErrNotExist)
-// and errors.Is(err, syscall.ENOENT) work.
+// and errors.Is(err, syscall.ENOENT) work. On Windows too, where package
+// syscall's E values are not C's, it is package syscall's.
 func (e *Error) Unwrap() error {
 	if e.Errno == 0 {
 		return nil

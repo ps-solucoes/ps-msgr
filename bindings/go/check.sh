@@ -12,11 +12,27 @@
 # If the armhf build exists (default build/armhf-release; built, not
 # necessarily tested), the tests are also cross-built for linux/arm and run
 # under qemu-arm. The Go build cache is build/go (GOCACHE overrides it).
+#
+# On Windows, in Git's bash after the win-release preset (or with the build
+# directory of another), with Go on PATH and the preset's LLVM_MINGW, whose
+# compiler builds the tests unless CC names another: the same, but gofmt
+# (Linux checks these files too) and linux/arm.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd -P)
-repo=$(cd "$here/../.." && pwd -P)
-build=$(cd "${1:-$repo/build/release}" && pwd -P)
+case $(uname -s) in
+    MINGW* | MSYS*)
+        windows=1
+        here=$(cygpath -m "$here")
+        preset=win-release
+        ;;
+    *)
+        windows=
+        preset=release
+        ;;
+esac
+repo=${here%/bindings/go}
+build=$(cd "${1:-$repo/build/$preset}" && pwd -P)
 armhf=${2:-$repo/build/armhf-release}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -24,14 +40,68 @@ trap 'rm -rf "$tmp"' EXIT
 export GOTOOLCHAIN=local
 export GOCACHE="${GOCACHE:-$repo/build/go/cache}"
 export GOPATH="$repo/build/go/path"
+if [ "$windows" ]; then
+    build=$(cygpath -m "$build")
+    tmp=$(cygpath -m "$tmp")
+fi
 # The library's headers from the source tree, the library from the build.
-export CGO_CFLAGS="-I$repo/include -O2 -g"
-export CGO_LDFLAGS="-L$build"
+export CGO_CFLAGS="'-I$repo/include' -O2 -g"
+export CGO_LDFLAGS="'-L$build'"
 export LD_LIBRARY_PATH="$build"
 # The tests take tests/interop_helper from here.
 export PSMSGR_BUILD_DIR="$build"
 
+# start NAME COMMAND...: runs it beside the others.
+started=
+start() {
+    name=$1
+    shift
+    "$@" >"$tmp/$name.log" 2>&1 &
+    started="$started $name:$!"
+}
+
+# finish: waits for all of them and prints their output; fails if one did.
+finish() {
+    failed=
+    for s in $started; do
+        wait "${s#*:}" || failed="$failed ${s%:*}"
+        echo "== ${s%:*}"
+        cat "$tmp/${s%:*}.log"
+    done
+    started=
+    [ -z "$failed" ] || { echo "check.sh: failed:$failed" >&2; exit 1; }
+}
+
+check_windows() {
+    PATH=$(cygpath "$LLVM_MINGW")/bin:$PATH
+    # psmsgr-1.dll beside the executables, as beside an application.
+    mkdir "$tmp/dll" "$tmp/static"
+    cp "$build/psmsgr-1.dll" "$tmp/dll/"
+    start vet go vet ./...
+    start vet-static go vet -tags psmsgr_static ./...
+    start build go test -c -o "$tmp/dll/psmsgr.test.exe" ./psmsgr
+    start build-race go test -c -race -o "$tmp/dll/race.test.exe" ./psmsgr
+    start build-static go test -c -tags psmsgr_static -o "$tmp/static/psmsgr.test.exe" ./psmsgr
+    finish
+    llvm-readobj --coff-imports "$tmp/static/psmsgr.test.exe" >"$tmp/imports"
+    grep -q 'Name: KERNEL32.dll' "$tmp/imports"
+    if grep -i 'Name: .*psmsgr' "$tmp/imports"; then
+        echo "check.sh: the psmsgr_static build still needs psmsgr-1.dll" >&2
+        exit 1
+    fi
+    cd psmsgr
+    start test "$tmp/dll/psmsgr.test.exe" -test.count=1
+    start test-race "$tmp/dll/race.test.exe" -test.count=1
+    start test-static "$tmp/static/psmsgr.test.exe" -test.count=1
+    start bench "$tmp/dll/psmsgr.test.exe" -test.run '^$' -test.bench . -test.benchtime 100x
+    finish
+}
+
 cd "$here"
+if [ "$windows" ]; then
+    check_windows
+    exit
+fi
 unformatted=$(gofmt -l .)
 if [ -n "$unformatted" ]; then
     echo "check.sh: not gofmt-formatted: $unformatted" >&2

@@ -30,10 +30,10 @@ import (
 type WriterOptions struct {
 	SlotCount   uint32 // 2..16; 0: 3
 	PayloadType uint32 // application tag, e.g. schema ID and version
-	Mode        uint32 // file mode, e.g. 0o640; 0: 0o644
+	Mode        uint32 // file mode, e.g. 0o640; 0: 0o644; Windows: checked, ignored
 	Recreate    bool   // replace a channel with other geometry instead of ErrMismatch
-	NoNotify    bool   // no futex wake per publish; Reader.Wait then fails with ErrNotSup
-	Dir         string // "": $PSMSGR_DIR, else /dev/shm
+	NoNotify    bool   // no wake-up per publish; Reader.Wait then fails with ErrNotSup
+	Dir         string // "": $PSMSGR_DIR, else /dev/shm (Windows: else ErrInval)
 }
 
 // Writer is the single writer of a channel. It is not safe for concurrent

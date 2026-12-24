@@ -46,7 +46,8 @@ var (
 )
 
 // checkLoaded checks the version of the library the executable runs with,
-// once: the dynamic linker only guarantees the major (the SONAME).
+// once: the dynamic linker only guarantees the major (the SONAME, or the
+// DLL's name).
 var checkLoaded = sync.OnceValue(func() error {
 	return checkVersion(uint32(C.psmsgr_version()))
 })
@@ -57,24 +58,24 @@ func checkVersion(v uint32) error {
 		return nil
 	}
 	return &Error{Op: "load", Code: ErrNotSup, Msg: fmt.Sprintf(
-		"the binding needs libpsmsgr %d.%d or a later %d.x, but libpsmsgr.so.1 is %d.%d.%d",
-		versionMajor, minVersionMinor, versionMajor, major, minor, patch)}
+		"the binding needs libpsmsgr %d.%d or a later %d.x, but %s is %d.%d.%d",
+		versionMajor, minVersionMinor, versionMajor, libraryFile, major, minor, patch)}
 }
 
 func strerror(c Code) string {
 	return C.GoString(C.psmsgr_strerror(C.int(c)))
 }
 
-// NowNs returns CLOCK_MONOTONIC in nanoseconds: the clock of
-// Info.TimestampNs, in every process on the host.
+// NowNs returns the library's clock in nanoseconds, CLOCK_MONOTONIC on
+// Linux: the clock of Info.TimestampNs, in every process on the host.
 func NowNs() uint64 {
 	return uint64(C.psmsgr_now_ns())
 }
 
 // Unlink retires and deletes the channel name in dir ("": $PSMSGR_DIR, else
-// /dev/shm). Readers attached to it see no value until a writer creates it
-// again. False if there was no channel; fails with ErrWriterExists while a
-// writer holds it.
+// /dev/shm, on Windows ErrInval). Readers attached to it see no value until
+// a writer creates it again. False if there was no channel; fails with
+// ErrWriterExists while a writer holds it.
 func Unlink(name, dir string) (bool, error) {
 	const op = "unlink"
 	if err := checkLoaded(); err != nil {
@@ -105,7 +106,8 @@ func Unlink(name, dir string) (bool, error) {
 func newError(op, channel string, rc C.int, errno error) *Error {
 	e := &Error{Op: op, Channel: channel, Code: Code(rc)}
 	if e.Code == ErrSys {
-		e.Errno, _ = errno.(syscall.Errno)
+		c, _ := errno.(syscall.Errno)
+		e.Errno = goErrno(c)
 	}
 	return e
 }
