@@ -8,7 +8,7 @@ namespace PsMsgr;
 /// <summary>
 /// A reader of a channel. Opening always succeeds for a valid name: the reader attaches
 /// when the channel appears, and follows it when it is recreated. Like the C handle, not
-/// thread-safe.
+/// thread-safe, except that any thread may call <see cref="Dispose"/>.
 /// </summary>
 public sealed unsafe class StateReader : IDisposable
 {
@@ -26,8 +26,8 @@ public sealed unsafe class StateReader : IDisposable
     private bool _recheck;
     // An attach consumed by a result that threw: reported by the next result instead.
     private bool _pending;
-    // Set by Dispose. The handle alone can't tell: it stays open while Wait or
-    // IsWriterAlive holds a reference, and doesn't report closed until released.
+    // Set by Dispose. The handle alone can't tell: it stays open while a call holds a
+    // reference, and doesn't report closed until released.
     private volatile bool _disposed;
     // The WaitAsync in progress: until it ends, the reader belongs to it.
     private AsyncWait? _asyncWait;
@@ -68,12 +68,18 @@ public sealed unsafe class StateReader : IDisposable
     /// <see cref="PsMsgrError.TooSmall"/> if <paramref name="destination"/> is too small.</summary>
     public bool TryRead(Span<byte> destination, out StateInfo info)
     {
-        IntPtr h = Handle();
+        IntPtr h = AddRef();
         NativeInfo ni;
         int rc;
-        fixed (byte* p = destination)
-            rc = Native.psmsgr_state_read(h, p, (uint)destination.Length, &ni);
-        GC.KeepAlive(this);
+        try
+        {
+            fixed (byte* p = destination)
+                rc = Native.psmsgr_state_read(h, p, (uint)destination.Length, &ni);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc == Native.Ok)
         {
             bool attached = TakeAttached(ni);
@@ -99,16 +105,23 @@ public sealed unsafe class StateReader : IDisposable
     /// length is not <c>sizeof(T)</c>.</summary>
     public bool TryRead<T>(out T value, out StateInfo info) where T : unmanaged
     {
-        IntPtr h = Handle();
-        T v = default;
+        IntPtr h = AddRef();
         NativeInfo ni;
-        int rc = Native.psmsgr_state_read(h, &v, (uint)sizeof(T), &ni);
-        GC.KeepAlive(this);
+        int rc;
+        try
+        {
+            // Not through a local: a large T would overflow the stack.
+            fixed (T* p = &value)
+                rc = Native.psmsgr_state_read(h, p, (uint)sizeof(T), &ni);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc == Native.Ok && ni.Length == sizeof(T))
         {
             bool attached = TakeAttached(ni);
             _recheck |= attached;
-            value = v;
             info = new StateInfo(ni.Generation, ni.Length, ni.TimestampNs, attached);
             return true;
         }
@@ -132,53 +145,66 @@ public sealed unsafe class StateReader : IDisposable
     /// the reader owns, so that the copy is the only allocation.</summary>
     public byte[]? Read(out StateInfo info)
     {
-        IntPtr h = Handle();
-        NativeInfo ni;
-        bool attached = false;
-        bool resized = false;
-        for (int i = 0; i < ReadAttempts; i++)
+        IntPtr h = AddRef();
+        try
         {
-            byte[]? buf = _buf;
-            int rc;
-            fixed (byte* p = buf)
-                rc = Native.psmsgr_state_read(h, p, (uint)(buf?.Length ?? 0), &ni);
-            GC.KeepAlive(this);
-            if (rc == Native.Ok)
+            NativeInfo ni;
+            bool attached = false;
+            bool resized = false;
+            for (int i = 0; i < ReadAttempts; i++)
             {
+                byte[]? buf = _buf;
+                int rc;
+                fixed (byte* p = buf)
+                    rc = Native.psmsgr_state_read(h, p, (uint)(buf?.Length ?? 0), &ni);
+                if (rc == Native.Ok)
+                {
+                    attached |= TakeAttached(ni);
+                    byte[] data = ni.Length == 0 ? Array.Empty<byte>() : buf.AsSpan(0, (int)ni.Length).ToArray();
+                    if ((attached && !resized) || _recheck)
+                        Fit(h, 0);
+                    info = new StateInfo(ni.Generation, ni.Length, ni.TimestampNs, attached);
+                    return data;
+                }
+                if (rc == (int)PsMsgrError.NoData)
+                {
+                    _pending |= attached;
+                    info = default;
+                    return null;
+                }
+                if (rc != (int)PsMsgrError.TooSmall)
+                {
+                    _pending |= attached;
+                    throw PsMsgrException.FromResult(rc, _name);
+                }
                 attached |= TakeAttached(ni);
-                byte[] data = ni.Length == 0 ? Array.Empty<byte>() : buf.AsSpan(0, (int)ni.Length).ToArray();
-                if ((attached && !resized) || _recheck)
-                    Fit(h, 0);
-                info = new StateInfo(ni.Generation, ni.Length, ni.TimestampNs, attached);
-                return data;
+                Fit(h, ni.Length);
+                resized = true;
             }
-            if (rc == (int)PsMsgrError.NoData)
-            {
-                _pending |= attached;
-                info = default;
-                return null;
-            }
-            if (rc != (int)PsMsgrError.TooSmall)
-            {
-                _pending |= attached;
-                throw PsMsgrException.FromResult(rc, _name);
-            }
-            attached |= TakeAttached(ni);
-            Fit(h, ni.Length);
-            resized = true;
+            _pending |= attached;
+            throw new PsMsgrException(PsMsgrError.Busy, channelName: _name);
         }
-        _pending |= attached;
-        throw new PsMsgrException(PsMsgrError.Busy, channelName: _name);
+        finally
+        {
+            _handle.DangerousRelease();
+        }
     }
 
     /// <summary>Generation, length and timestamp of the latest value, without copying it
     /// and without syscalls while attached. False if there is no value.</summary>
     public bool TryPeek(out StateInfo info)
     {
-        IntPtr h = Handle();
+        IntPtr h = AddRef();
         NativeInfo ni;
-        int rc = Native.psmsgr_state_peek(h, &ni);
-        GC.KeepAlive(this);
+        int rc;
+        try
+        {
+            rc = Native.psmsgr_state_peek(h, &ni);
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc == Native.Ok)
         {
             bool attached = TakeAttached(ni);
@@ -203,7 +229,7 @@ public sealed unsafe class StateReader : IDisposable
     public bool Wait(uint lastGeneration, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
         ulong deadline = Deadline(timeout);
-        Handle();
+        Check();
         return WaitUntil(lastGeneration, deadline, cancellationToken);
     }
 
@@ -233,7 +259,7 @@ public sealed unsafe class StateReader : IDisposable
     internal Task<bool> WaitAsync(uint lastGeneration, TimeSpan timeout, CancellationToken cancellationToken, bool threadPerWait)
     {
         ulong deadline = Deadline(timeout);
-        Handle();
+        Check();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<bool>(cancellationToken);
         try
@@ -333,10 +359,17 @@ public sealed unsafe class StateReader : IDisposable
     /// <summary>The attached channel's constant properties; null if not attached.</summary>
     public ChannelDesc? Describe()
     {
-        IntPtr h = Handle();
+        IntPtr h = AddRef();
         NativeDesc d;
-        int rc = Native.psmsgr_state_describe_sized(h, &d, (uint)sizeof(NativeDesc));
-        GC.KeepAlive(this);
+        int rc;
+        try
+        {
+            rc = Native.psmsgr_state_describe_sized(h, &d, (uint)sizeof(NativeDesc));
+        }
+        finally
+        {
+            _handle.DangerousRelease();
+        }
         if (rc == Native.Ok)
             return new ChannelDesc(d.Capacity, d.SlotCount, d.PayloadType, (d.Flags & Native.StateNoNotify) == 0);
         if (rc == (int)PsMsgrError.NoData)
@@ -344,9 +377,9 @@ public sealed unsafe class StateReader : IDisposable
         throw PsMsgrException.FromResult(rc, _name);
     }
 
-    /// <summary>Closes the reader. Another thread may call it during <see cref="Wait"/>,
-    /// <see cref="WaitAsync(uint, TimeSpan, CancellationToken)"/> or
-    /// <see cref="IsWriterAlive"/>; the native handle then closes when that call returns.
+    /// <summary>Closes the reader. Another thread may call it at any time: a call in
+    /// progress returns its result or throws <see cref="ObjectDisposedException"/>, and the
+    /// native handle closes when that call returns.
     /// It takes an async wait's reader out of its waitset first, which may block briefly; a
     /// wait that is still being registered ends right after, once the registration
     /// finishes.</summary>
@@ -395,7 +428,6 @@ public sealed unsafe class StateReader : IDisposable
         _recheck = false;
         NativeDesc d;
         int rc = Native.psmsgr_state_describe_sized(h, &d, (uint)sizeof(NativeDesc));
-        GC.KeepAlive(this);
         uint size;
         if (rc == Native.Ok)
             size = Math.Max(d.Capacity, need);
@@ -407,20 +439,19 @@ public sealed unsafe class StateReader : IDisposable
             _buf = size == 0 ? null : new byte[size];
     }
 
-    private IntPtr Handle()
+    private void Check()
     {
         if (_disposed)
             throw new ObjectDisposedException(nameof(StateReader));
         if (_asyncWait is not null)
             throw new InvalidOperationException("the reader is in a WaitAsync");
-        return _handle.DangerousGetHandle();
     }
 
-    // For the calls that another thread may dispose the reader during: the native handle
-    // stays open until the matching DangerousRelease. Throws if already disposed.
+    // For every native call, since another thread may dispose the reader during it: the
+    // native handle stays open until the matching DangerousRelease. Throws if disposed.
     private IntPtr AddRef()
     {
-        Handle();
+        Check();
         return AddRefCore();
     }
 

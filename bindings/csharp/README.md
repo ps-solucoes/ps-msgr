@@ -122,8 +122,10 @@ publishing for the BeagleBone Black.
   result code, `Errno` the system error for `PsMsgrError.Sys`. `Busy` is
   transient: retry.
 - Handles are `IDisposable` and not thread-safe: use one per thread. The
-  exception: disposing a reader from another thread stops its `Wait` with
-  `ObjectDisposedException` within 100 ms.
+  exception is `Dispose`, which another thread may call at any time: a call
+  in progress returns its result or throws `ObjectDisposedException` (a
+  `Wait` within 100 ms). Only a `WriteScope.Buffer` must not be in use when
+  its writer is disposed.
 
 ## Windows
 

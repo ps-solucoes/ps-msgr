@@ -7,6 +7,7 @@ import array
 import ctypes
 import errno
 import gc
+import json
 import os
 import pickle
 import signal
@@ -15,12 +16,13 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
 import pytest
-from conftest import CHAN, data_path, gen_after, lock_path
+from conftest import CHAN, WINDOWS, Helper, data_path, gen_after, lock_path, put_refused
 
 from ps_msgr import (
     ChannelBusyError,
@@ -44,9 +46,10 @@ from ps_msgr import (
 def test_create_then_reuse(tmp_path: Path) -> None:
     w = StateWriter(CHAN, 16, payload_type=0x1234, mode=0o640, directory=tmp_path)
     st = os.stat(data_path(tmp_path))
-    assert stat.S_IMODE(st.st_mode) == 0o640
     assert st.st_size == 128 + 3 * 64
-    assert stat.S_IMODE(os.stat(lock_path(tmp_path)).st_mode) == 0o640
+    if not WINDOWS:  # ignored there: the files inherit the directory's ACL
+        assert stat.S_IMODE(st.st_mode) == 0o640
+        assert stat.S_IMODE(os.stat(lock_path(tmp_path)).st_mode) == 0o640
     assert w.capacity == 16
 
     first = w.publish(b"one")
@@ -71,6 +74,77 @@ def test_directory_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         assert data_path(tmp_path).exists()
         w.publish(b"")
         assert r.peek() is not None
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Linux has a default directory")
+def test_directory_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PSMSGR_DIR", raising=False)
+    for call in (partial(StateReader, CHAN), partial(StateWriter, CHAN, 8), partial(unlink, CHAN)):
+        with pytest.raises(PsMsgrError) as e:
+            call()
+        assert e.value.code == ErrorCode.INVAL
+
+
+@pytest.mark.parametrize("parts", [["d\xedr \u65e5\u672c"], ["d" * 100] * 3], ids=["utf8", "long"])
+def test_directory_names(tmp_path: Path, parts: list[str]) -> None:
+    directory = tmp_path.joinpath(*parts)
+    # Windows needs the prefix for a path longer than 260 characters; the binding does not.
+    prefix = "\\\\?\\" if WINDOWS else ""
+    os.makedirs(f"{prefix}{directory}")
+    with (
+        StateWriter(CHAN, 8, directory=directory) as w,
+        StateReader(CHAN, directory=directory) as r,
+    ):
+        w.publish(b"a")
+        assert r.read().data == b"a"
+        assert os.path.exists(f"{prefix}{data_path(directory)}")
+    assert unlink(CHAN, directory=directory) is True
+
+
+@pytest.mark.skipif(not WINDOWS, reason="a Windows path is UTF-16, and the library takes UTF-8")
+def test_directory_encoding(tmp_path: Path, child_env: dict[str, str]) -> None:
+    # A lone surrogate, which a Windows name can have, is not UTF-8.
+    with pytest.raises(PsMsgrError) as e:
+        StateReader(CHAN, directory=f"{tmp_path}\\\ud800")
+    assert e.value.code == ErrorCode.INVAL
+
+    directory = tmp_path / "d\xedr \u65e5\u672c"
+    directory.mkdir()
+    script = (
+        "import sys; from ps_msgr import *; StateWriter('chan', 8, directory=sys.argv[1]).close()"
+    )
+    subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script, str(directory)],
+        env={**child_env, "PYTHONLEGACYWINDOWSFSENCODING": "1"},
+        check=True,
+    )
+    assert data_path(directory).exists()
+
+
+def test_c_writer_and_reader(tmp_path: Path, helper: Helper) -> None:
+    # The directory as ".": on Windows the helper takes its arguments in the ANSI code page.
+    with StateReader(CHAN, directory=tmp_path) as r:
+        with helper("write", ".", CHAN, "--hold", "5", cwd=tmp_path) as p:
+            assert json.loads(p.stdout.readline()) == {"opened": True}
+            gen = json.loads(p.stdout.readline())["generation"]
+            assert r.wait(0, 10) is True
+            snap = r.read()
+            assert snap is not None and snap.generation == gen
+            assert r.describe() == ChannelDesc(24, 3, 0x0001_0001, True)
+            assert r.writer_alive()
+            p.communicate()  # end of its stdin: it closes the channel
+        assert not r.writer_alive()
+
+        with StateWriter(CHAN, 24, payload_type=0x0001_0001, directory=tmp_path) as w:
+            with helper("wait", ".", CHAN, str(gen), "10000", cwd=tmp_path) as p:
+                time.sleep(0.05)  # likely blocked by now; the test holds either way
+                new = w.publish(snap.data)
+                assert json.loads(p.communicate()[0]) == {"changed": True}
+            with helper("read", ".", CHAN, cwd=tmp_path) as p:
+                read = json.loads(p.communicate()[0])
+            assert (read["generation"], read["hex"]) == (new, snap.data.hex())
+            assert read["value"]["sequence"] == 5
+            assert read["timestamp_ns"] == r.peek().timestamp_ns
 
 
 def test_mismatch_and_recreate(tmp_path: Path) -> None:
@@ -152,10 +226,14 @@ def test_second_writer_other_process(tmp_path: Path, child_env: dict[str, str]) 
             StateWriter(CHAN, 8, slot_count=2, directory=tmp_path)
         assert r.writer_alive()
     finally:
-        child.kill()  # SIGKILL: the lock goes with the process
+        child.kill()  # SIGKILL, TerminateProcess: the lock goes with the process
         child.wait()
         child.stdin.close()
         child.stdout.close()
+    if WINDOWS:  # which releases it a moment after the process has ended
+        deadline = time.monotonic() + 5
+        while r.writer_alive() and time.monotonic() < deadline:
+            time.sleep(0.001)
     assert not r.writer_alive()
     assert r.read().data == b"child"
     with StateWriter(CHAN, 8, slot_count=2, directory=tmp_path):
@@ -307,6 +385,12 @@ def test_peek_timestamps(tmp_path: Path) -> None:
             prev = info.timestamp_ns
 
 
+def test_age_of_timestamp_ahead_is_zero() -> None:
+    now = now_ns()
+    assert StateInfo(1, 0, now + 10**12, False).age_ns == 0
+    assert 10**9 <= StateInfo(1, 0, now - 10**9, False).age_ns < 10**11
+
+
 def test_wait_wakes_on_publish(tmp_path: Path) -> None:
     with (
         StateWriter(CHAN, 8, slot_count=2, directory=tmp_path) as w,
@@ -334,14 +418,14 @@ def test_wait_timeouts(tmp_path: Path) -> None:
         gen = w.publish(b"a")
         assert r.wait(gen, 0) is False
 
-        t0 = time.monotonic_ns()
+        t0 = time.perf_counter_ns()
         assert r.wait(gen, 0.12) is False
-        assert time.monotonic_ns() - t0 >= 120_000_000
+        assert time.perf_counter_ns() - t0 >= 120_000_000
 
         with StateReader("absent", directory=tmp_path) as none:
-            t0 = time.monotonic_ns()
+            t0 = time.perf_counter_ns()
             assert none.wait(0, 0.05) is False
-            assert time.monotonic_ns() - t0 >= 50_000_000
+            assert time.perf_counter_ns() - t0 >= 50_000_000
 
         for bad in (-1, -0.001, float("nan")):
             with pytest.raises(ValueError):
@@ -350,6 +434,22 @@ def test_wait_timeouts(tmp_path: Path) -> None:
             r.wait(-1, 0)
         with pytest.raises(ValueError):
             r.wait(1 << 32, 0)
+
+
+def test_wait_does_not_end_early(tmp_path: Path) -> None:
+    # It could on Windows before Python 3.13, with a deadline on time.monotonic,
+    # which ticks every 15.6 ms: a wait that starts 12 ms after a tick finds 8 ticks
+    # (125 ms) gone when its first slice, of 100 ms, ends at a tick.
+    with (
+        StateWriter(CHAN, 8, directory=tmp_path) as w,
+        StateReader(CHAN, directory=tmp_path) as r,
+    ):
+        gen = w.publish(b"a")
+        for _ in range(10):
+            time.sleep(0.012)  # the last wait ended at a tick
+            t0 = time.perf_counter_ns()
+            assert r.wait(gen, 0.124) is False
+            assert time.perf_counter_ns() - t0 >= 124_000_000
 
 
 def test_wait_huge_timeout(tmp_path: Path) -> None:
@@ -442,6 +542,11 @@ def test_close_stops_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
                 r.writer_alive()
 
 
+needs_sigalrm = pytest.mark.skipif(
+    WINDOWS, reason="no SIGALRM, and no signal interrupts a wait there"
+)
+
+
 def _alarm(handler: object, seconds: float, interval: float = 0.0) -> object:
     old = signal.signal(signal.SIGALRM, handler)
     signal.setitimer(signal.ITIMER_REAL, seconds, interval)
@@ -453,6 +558,7 @@ def _no_alarm(old: object) -> None:
     signal.signal(signal.SIGALRM, old)
 
 
+@needs_sigalrm
 def test_wait_raises_keyboard_interrupt(tmp_path: Path) -> None:
     def interrupt(signum: int, frame: object) -> None:
         raise KeyboardInterrupt
@@ -477,7 +583,10 @@ def test_wait_sigint_to_main_thread(tmp_path: Path) -> None:
     old = signal.signal(signal.SIGINT, signal.default_int_handler)
     main = threading.main_thread().ident
     assert main is not None
-    timer = threading.Timer(0.1, signal.pthread_kill, (main, signal.SIGINT))
+    if WINDOWS:  # where a thread of the system's runs the handler
+        timer = threading.Timer(0.1, signal.raise_signal, (signal.SIGINT,))
+    else:
+        timer = threading.Timer(0.1, signal.pthread_kill, (main, signal.SIGINT))
     try:
         with (
             StateWriter(CHAN, 8, directory=tmp_path) as w,
@@ -495,6 +604,40 @@ def test_wait_sigint_to_main_thread(tmp_path: Path) -> None:
         signal.signal(signal.SIGINT, old)
 
 
+CTRL_C_CHILD = """
+import asyncio, ctypes, os, signal, sys, threading, time
+from ps_msgr import StateReader
+# A process inherits "ignore Ctrl+C", from a background job for one.
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+with StateReader("chan", directory=sys.argv[1]) as r:
+    # To every process of the console, which is this one's own.
+    threading.Timer(0.3, os.kill, (0, signal.CTRL_C_EVENT)).start()
+    t0 = time.perf_counter()
+    try:
+        if sys.argv[2] == "wait":
+            r.wait()
+        else:
+            asyncio.run(r.wait_async())
+    except KeyboardInterrupt:
+        print("interrupted", time.perf_counter() - t0 < 2)
+"""
+
+
+@pytest.mark.skipif(not WINDOWS, reason="a console event; test_wait_sigint_to_main_thread on Linux")
+@pytest.mark.parametrize("wait", ["wait", "wait_async"])
+def test_ctrl_c_in_a_console(tmp_path: Path, child_env: dict[str, str], wait: str) -> None:
+    p = subprocess.run(
+        [sys.executable, "-c", CTRL_C_CHILD, str(tmp_path), wait],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert (p.returncode, p.stdout) == (0, "interrupted True\n"), p.stderr
+
+
+@needs_sigalrm
 def test_wait_resumes_after_signal_handler(tmp_path: Path) -> None:
     calls: list[int] = []
     with (
@@ -503,12 +646,12 @@ def test_wait_resumes_after_signal_handler(tmp_path: Path) -> None:
     ):
         gen = w.publish(b"a")
         old = _alarm(lambda signum, frame: calls.append(signum), 0.02, 0.02)
-        t0 = time.monotonic_ns()
+        t0 = time.perf_counter_ns()
         try:
             assert r.wait(gen, 0.3) is False
         finally:
             _no_alarm(old)
-        assert time.monotonic_ns() - t0 >= 300_000_000
+        assert time.perf_counter_ns() - t0 >= 300_000_000
         assert len(calls) >= 2
 
 
@@ -588,14 +731,38 @@ def test_system_errors(tmp_path: Path) -> None:
     assert e.value.errno == errno.ENOENT
     assert isinstance(e.value, OSError)
     assert str(e.value) == f"[Errno {errno.ENOENT}] {os.strerror(errno.ENOENT)}: 'chan'"
+    if WINDOWS:
+        assert e.value.winerror is None
 
-    os.symlink(tmp_path / "elsewhere", data_path(tmp_path))
-    with pytest.raises(PsMsgrError) as e:
-        StateWriter(CHAN, 8, directory=tmp_path)
-    assert e.value.errno == errno.ELOOP
-    with StateReader(CHAN, directory=tmp_path) as r, pytest.raises(PsMsgrError) as e:
-        r.peek()
-    assert (e.value.code, e.value.errno) == (ErrorCode.SYS, errno.ELOOP)
+
+def test_system_error_of_every_call(tmp_path: Path) -> None:
+    # All that can return PSMSGR_E_SYS but reader_open, which only runs out of memory.
+    with StateReader(CHAN, directory=tmp_path) as r:
+
+        def check(call: Callable[[], object], expected: int) -> None:
+            _native.state_unlink(b"none", os.fsencode(tmp_path / "missing"))  # ENOENT
+            with pytest.raises(PsMsgrError) as e:
+                call()
+            assert (e.value.code, e.value.errno) == (ErrorCode.SYS, expected)
+            assert e.value.strerror != os.strerror(errno.ENOENT)
+            assert "nknown" not in e.value.strerror
+            copy = pickle.loads(pickle.dumps(e.value))
+            assert (copy.errno, str(copy)) == (expected, str(e.value))
+
+        put_refused(data_path(tmp_path))
+        for call in (
+            r.peek,
+            r.read,
+            lambda: r.read_into(bytearray(8)),
+            r.describe,
+            lambda: r.wait(0, 1),
+            partial(StateWriter, CHAN, 8, directory=tmp_path),
+        ):
+            check(call, errno.ELOOP)
+        put_refused(lock_path(tmp_path, "locked"))
+        with StateReader("locked", directory=tmp_path) as locked:
+            check(locked.writer_alive, errno.ELOOP)
+        check(partial(unlink, "locked", directory=tmp_path), errno.ELOOP)
 
 
 def test_format_error(tmp_path: Path) -> None:
