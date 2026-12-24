@@ -282,14 +282,16 @@ Rules that keep it that way:
   - Native handles live in `SafeHandle` subclasses. The P/Invoke signatures
     take the raw pointer (`DangerousGetHandle()`), and the wrapper checks for
     disposal first. Wrapper objects are not thread-safe, which matches the C
-    API contract, so this is sound, and it avoids SafeHandle marshalling on
-    the hot path. Each call is followed by `GC.KeepAlive(this)`, so that the
-    handle's finalizer cannot close it during the call (e.g. a blocking
-    `Wait` on an otherwise unreferenced reader).
-  - The exception: another thread may `Dispose` a reader during `Wait` or
-    `IsWriterAlive`. These two hold a reference on the handle
-    (`DangerousAddRef`/`DangerousRelease`, instead of `GC.KeepAlive`), so
-    the native handle closes when the call returns. The reader keeps its
+    API contract, except for `Dispose`.
+  - Another thread may `Dispose` a reader or a writer at any time. Every
+    native call holds a reference on the handle
+    (`DangerousAddRef`/`DangerousRelease`), so the native handle, and with it
+    a writer's lock, closes when the call returns, and neither `Dispose` nor
+    the finalizer can close it during the call. The call returns its result
+    or throws `ObjectDisposedException`. A `WriteScope` holds no reference:
+    its `Buffer` MUST NOT be accessed once the writer is disposed, because the
+    memory is unmapped. (Holding one would keep the writer lock for as long
+    as a scope that was never disposed.) The reader keeps its
     own disposed flag, because a `SafeHandle` with a reference outstanding
     doesn't report `IsClosed`. `Wait` then throws `ObjectDisposedException`
     before its next slice.
@@ -412,9 +414,11 @@ public enum PsMsgrError { Inval = -1, Sys = -2, NoData = -3, TooSmall = -4, TooB
   `(errno N)` for `Sys`, else `psmsgr_strerror(code)` or the binding's own
   text, followed by `: 'channel'`, e.g.
   `No such file or directory (errno 2): 'chan'`.
-- `TryRead<T>` fails with `Mismatch` when the payload length isn't
-  `sizeof(T)`, in either direction. Like a `TooSmall` from `TryRead`, such a
-  result passes its `Attached` on to the next result.
+- `TryRead<T>` reads straight into its `out` parameter, never through a
+  local: a large `T` would overflow the stack. It fails with `Mismatch` when
+  the payload length isn't `sizeof(T)`, in either direction. Like a
+  `TooSmall` from `TryRead`, such a result passes its `Attached` on to the
+  next result.
 - `Wait`: `Timeout.InfiniteTimeSpan` means no timeout, `TimeSpan.Zero` polls
   once, and a positive timeout is rounded up to whole milliseconds per call,
   so it never becomes a poll. Timeouts beyond the C API's `int32_t`

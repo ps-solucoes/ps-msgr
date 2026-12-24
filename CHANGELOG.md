@@ -7,6 +7,13 @@ as described in [`spec/README.md`](spec/README.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `PsMsgr`: a `Dispose` from another thread during or just before a call on a
+  reader or a writer no longer crashes the process. The call returns its
+  result or throws `ObjectDisposedException`.
+- `PsMsgr`: `TryRead<T>` with a large struct no longer overflows the stack.
+
 ## [1.2.0] - 2026-12-22
 
 Library 1.2.0, now also for Windows, with no change to its functions or to

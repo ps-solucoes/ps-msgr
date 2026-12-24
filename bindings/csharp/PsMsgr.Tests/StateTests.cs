@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace PsMsgr.Tests;
@@ -206,7 +209,7 @@ public sealed class StateTests : ChannelTest
     [Fact]
     public void GenericRoundTrip()
     {
-        Assert.Equal(24, System.Runtime.CompilerServices.Unsafe.SizeOf<MotorStatus>());
+        Assert.Equal(24, Unsafe.SizeOf<MotorStatus>());
         using var w = OpenWriter(24, payloadType: 0x0001_0001);
         using var r = OpenReader();
         var status = new MotorStatus { Sequence = 1, SpeedRpm = 1500f, CurrentA = 2.5f, TemperatureC = 41f };
@@ -218,7 +221,7 @@ public sealed class StateTests : ChannelTest
 
         // Publish<T> writes the same bytes as the span overload.
         byte[] raw = r.Read(out _)!;
-        Assert.Equal(status, System.Runtime.InteropServices.MemoryMarshal.Read<MotorStatus>(raw));
+        Assert.Equal(status, MemoryMarshal.Read<MotorStatus>(raw));
 
         // A payload of another length does not fit the type, and reports the attach later.
         w.Publish(B("short"));
@@ -233,6 +236,42 @@ public sealed class StateTests : ChannelTest
         Assert.True(r.TryRead(out got, out info));
         Assert.Equal(default, got);
         Assert.False(info.Attached);
+    }
+
+    [Fact]
+    public void LargeStruct()
+    {
+        using var w = OpenWriter((uint)Unsafe.SizeOf<LargeFrame>());
+        using var r = OpenReader();
+        // In fields: neither the test nor the binding may put one on the stack.
+        var sent = new StrongBox<LargeFrame>();
+        var got = new StrongBox<LargeFrame>();
+        Span<byte> bytes = MemoryMarshal.AsBytes(new Span<LargeFrame>(ref sent.Value));
+        bytes.Fill(0x5A);
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                Assert.False(r.TryRead(out got.Value, out _));
+                w.Publish(in sent.Value);
+                Assert.True(r.TryRead(out got.Value, out _));
+            }
+            catch (Exception e)
+            {
+                error = e;
+            }
+        }, maxStackSize: Unsafe.SizeOf<LargeFrame>() / 2);
+        thread.Start();
+        thread.Join();
+        Assert.Null(error);
+        Assert.True(bytes.SequenceEqual(MemoryMarshal.AsBytes(new Span<LargeFrame>(ref got.Value))));
+    }
+
+    [StructLayout(LayoutKind.Sequential, Size = 2 << 20)]
+    private struct LargeFrame
+    {
+        public byte First;
     }
 
     [Fact]
@@ -418,6 +457,92 @@ public sealed class StateTests : ChannelTest
             Assert.InRange(sw.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
             Assert.Throws<ObjectDisposedException>(() => r.IsWriterAlive);
             Assert.Throws<ObjectDisposedException>(() => r.Wait(gen, TimeSpan.Zero));
+        }
+    }
+
+    // A copy of this size takes milliseconds, so that Dispose runs in the middle of it.
+    private const int LongCopy = 16 << 20;
+
+    // Runs call on another thread, and disposes its reader or writer once the call copies.
+    private static T DisposeDuring<T>(Func<T> call, Func<bool> copying, IDisposable handle)
+    {
+        Task<T> running = Task.Factory.StartNew(call, TaskCreationOptions.LongRunning);
+        while (!copying() && !running.IsCompleted)
+        {
+        }
+        handle.Dispose();
+        return running.GetAwaiter().GetResult();
+    }
+
+    // Whether any of the copy has arrived; memcpy may start at either end.
+    private static bool Arrived(ReadOnlySpan<byte> destination)
+    {
+        for (int i = 0; i < destination.Length; i += 64 << 10)
+        {
+            if (Volatile.Read(in destination[i]) != 0)
+                return true;
+        }
+        return false;
+    }
+
+    [Fact]
+    public void DisposeDuringRead()
+    {
+        byte[] data = new byte[LongCopy];
+        data.AsSpan().Fill(1);
+        using var w = OpenWriter(LongCopy);
+        w.Publish(data);
+
+        var r = OpenReader();
+        var buf = new byte[LongCopy];
+        Assert.True(DisposeDuring(() => r.TryRead(buf, out _), () => Arrived(buf), r));
+        Assert.True(buf.AsSpan().SequenceEqual(data));
+        Assert.Throws<ObjectDisposedException>(() => r.TryRead(buf, out _));
+    }
+
+    [Fact]
+    public unsafe void DisposeDuringPublish()
+    {
+        byte[] data = new byte[LongCopy];
+        data.AsSpan().Fill(1);
+        var w = OpenWriter(LongCopy);
+        IntPtr slot;
+        // The next publish takes the slot of an aborted one.
+        using (var scope = w.Begin())
+            slot = (IntPtr)Unsafe.AsPointer(ref MemoryMarshal.GetReference(scope.Buffer));
+        uint gen = DisposeDuring(() => w.Publish(data), () => Arrived(new ReadOnlySpan<byte>((void*)slot, LongCopy)), w);
+        Assert.Throws<ObjectDisposedException>(() => w.Publish(data));
+        using (var r = OpenReader())
+        {
+            Assert.True(r.Read(out StateInfo info).AsSpan().SequenceEqual(data));
+            Assert.Equal(gen, info.Generation);
+        }
+        OpenWriter(LongCopy).Dispose(); // the lock is free
+    }
+
+    [Fact]
+    public void DisposeBetweenCheckAndCall()
+    {
+        using var w = OpenWriter(8);
+        w.Publish(B("a"));
+        foreach (Action<StateReader> call in new Action<StateReader>[]
+        {
+            r => r.Read(out _),
+            r => r.TryRead(new byte[8], out _),
+            r => r.TryRead(out byte _, out _),
+            r => r.TryPeek(out _),
+            r => r.Wait(0, TimeSpan.Zero),
+            r => _ = r.IsWriterAlive,
+            r => r.Describe(),
+        })
+        {
+            using var r = OpenReader();
+            Assert.True(r.TryPeek(out _));
+            // What a call finds that saw the reader open just before another thread's Dispose:
+            // the native handle closed, although the reader does not say so.
+            var handle = (SafeHandle)typeof(StateReader).GetField("_handle", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(r)!;
+            handle.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => call(r));
         }
     }
 
