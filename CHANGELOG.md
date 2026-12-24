@@ -7,8 +7,19 @@ as described in [`spec/README.md`](spec/README.md).
 
 ## [Unreleased]
 
+### Added
+
+- `psmsgr` (Go) on Windows 11 24H2 and later and Windows Server 2025, x64,
+  with a MinGW compiler for the UCRT, against the release's
+  `psmsgr-<version>-win-x64.zip`: linked to `psmsgr-1.dll`, or statically with
+  `psmsgr_static`. Each pending `WaitChan` uses a thread there.
+
 ### Fixed
 
+- `psmsgr` (Go): the `psmsgr_static` build with Go 1.26 and later, which refuse
+  its former linker flag.
+- `psmsgr` (Go): `Info.Age` is 0, not negative, for a timestamp ahead of the
+  clock.
 - `PsMsgr`: a `Dispose` from another thread during or just before a call on a
   reader or a writer no longer crashes the process. The call returns its
   result or throws `ObjectDisposedException`.

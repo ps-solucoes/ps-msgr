@@ -2,7 +2,7 @@
 
 // Package psmsgr is a cgo binding of libpsmsgr: state channels publish the
 // latest value of a payload from one writer to many readers through a
-// shared-memory file.
+// shared-memory file, on Linux and on Windows.
 //
 // A [Writer] owns a channel; any number of [Reader]s, in any process and in
 // any language with a binding, read its latest value without locks and
@@ -18,10 +18,15 @@
 //		...
 //	}
 //
-// The package links libpsmsgr (-lpsmsgr, from the libpsmsgr-dev package)
-// at build time, like a C program; the executable then needs
-// libpsmsgr.so.1. With the build tag psmsgr_static it links libpsmsgr.a
-// instead, and needs no libpsmsgr at run time.
+// The package links libpsmsgr (-lpsmsgr, from the libpsmsgr-dev package,
+// or on Windows from the release's zip) at build time, like a C program;
+// the executable then needs libpsmsgr.so.1, or psmsgr-1.dll beside it. With
+// the build tag psmsgr_static it links libpsmsgr.a instead, and needs no
+// libpsmsgr at run time.
+//
+// Channels are files in a directory: /dev/shm by default on Linux. Windows
+// has no default: name one, in $PSMSGR_DIR or in every open, and empty it
+// at every boot (README.md).
 //
 // Results: "no value yet" is not an error, but ok == false. Every failure
 // is an [*Error] whose Code is the library's result code, so
@@ -31,7 +36,8 @@
 //
 // [Reader.WaitChan] is the wait for a select: a channel delivers its
 // result. The waits share libpsmsgr waitsets, one goroutine per 127
-// readers.
+// readers; on Windows each has a goroutine, and a blocked thread, of its
+// own.
 //
 // Like the C handles, a Writer or Reader is not safe for concurrent use,
 // with one exception: another goroutine may Close a Reader during

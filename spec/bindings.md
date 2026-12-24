@@ -8,8 +8,8 @@ the channel files directly and MUST NOT reimplement any part of
 [state-channel.md](state-channel.md). What they add is idiomatic types,
 error mapping, and buffer management.
 
-The C# binding runs on Linux and on Windows (x64, state-channel.md §9).
-Python and Go are Linux-only for now.
+The C# and Go bindings run on Linux and on Windows (x64, state-channel.md
+§9). Python is Linux-only for now.
 
 The rules that apply to all of them (Go differs where its section says so):
 
@@ -513,20 +513,30 @@ No dependencies beyond the standard library. Released with tags
 - **cgo, linked at build time**, like a C program: `#cgo LDFLAGS:
   -lpsmsgr`, against `libpsmsgr-dev`. The executable records
   `libpsmsgr.so.1` (the SONAME) as `NEEDED`, so the load-by-SONAME rule
-  holds. The build tag `psmsgr_static` links `-l:libpsmsgr.a` instead, and
-  the executable needs no libpsmsgr. A non-installed library is found
+  holds. The build tag `psmsgr_static` links `libpsmsgr.a` instead
+  (`-lpsmsgr` under `-Bstatic`: Go 1.26 and later refuse `-l:libpsmsgr.a`),
+  and the executable needs no libpsmsgr. A non-installed library is found
   through `CGO_CFLAGS`/`CGO_LDFLAGS` at build time and `LD_LIBRARY_PATH` at
   run time.
+  - On Windows the library comes from the release zip, through
+    `CGO_CFLAGS`/`CGO_LDFLAGS`. The executable imports `psmsgr-1.dll`,
+    which Windows finds beside the executable or on `PATH`. The static
+    build defines `PSMSGR_STATIC` and links what `psmsgr.pc` lists for it
+    (`bcrypt`, `ntdll`).
+  - The C compiler there is a MinGW one for the UCRT, the library's C
+    runtime, so that both share one `errno`: llvm-mingw, or MSYS2's
+    `ucrt64` gcc. One for `msvcrt.dll` fails the build with an `#error`.
   - `PSMSGR_LIBRARY` is not honored: the dynamic linker has loaded the
     library before any Go code runs. Loading it with `dlopen` instead would
     lose the header's types, the static build and the linker's symbol
-    version check.
+    version check. The same holds for `LoadLibrary` on Windows.
   - The dynamic linker checks the major (SONAME) and the symbol versions.
     The first `OpenWriter`, `OpenReader` or `Unlink` also checks
     `psmsgr_version()` and returns an `*Error` with code `ErrNotSup` if the
     major differs or the minor is older than the binding needs (1.1, for
     the waitset). The waitset's symbols are versioned `PSMSGR_1.1`, so in
-    practice the dynamic linker already refuses a 1.0 library.
+    practice the dynamic linker already refuses a 1.0 library. On Windows
+    the DLL's name is the major, and there is no DLL older than 1.2.
 - The structs and constants are the header's own (`C.psmsgr_state_info`,
   …), so there are no mirrors to compare with `interop_helper layout`.
   Still, a test compares `psmsgr_waitset_event` and `PSMSGR_WAITSET_MAX`
@@ -545,7 +555,14 @@ No dependencies beyond the standard library. Released with tags
   requires. Names and directories are copied to C strings (`C.CString`),
   only when opening and in `Unlink`.
 - `errno` comes from cgo's two-result call form, for the calls that can
-  return `PSMSGR_E_SYS`.
+  return `PSMSGR_E_SYS`. `Error.Errno` holds package `syscall`'s value for
+  that name (`syscall.ENOENT`). On Linux that is the C value. On Windows a
+  `syscall.Errno` is a Win32 code, or a value that Go made up for a POSIX
+  name, so the binding translates the values that the library can return
+  (c-api.md): `Errno == syscall.EACCES`, `errors.Is(err,
+  fs.ErrPermission)` and the text hold there too. The text of `ENOENT`,
+  which Go defines as `ERROR_FILE_NOT_FOUND`, is the system's and may be
+  localized.
 - `runtime.KeepAlive` follows each call on a handle, so that the handle's
   cleanup cannot close it during the call.
 
@@ -557,10 +574,10 @@ package psmsgr
 type WriterOptions struct {                   // the zero value is the defaults
     SlotCount   uint32 // 0: 3
     PayloadType uint32
-    Mode        uint32 // 0: 0o644
+    Mode        uint32 // 0: 0o644; Windows: checked, ignored
     Recreate    bool
     NoNotify    bool
-    Dir         string // "": $PSMSGR_DIR, else /dev/shm
+    Dir         string // "": $PSMSGR_DIR, else /dev/shm (Windows: else ErrInval)
 }
 
 func OpenWriter(name string, capacity uint32, opts *WriterOptions) (*Writer, error) // opts nil: defaults
@@ -581,7 +598,7 @@ func (r *Reader) Close() error
 func ReadValue[T any](r *Reader, v *T) (info Info, ok bool, err error)
 
 type Info struct { Generation, Length uint32; TimestampNs uint64; Attached bool }
-func (i Info) Age() time.Duration                                                // NowNs() - TimestampNs
+func (i Info) Age() time.Duration                                                // NowNs() - TimestampNs, 0 if ahead
 type ChannelDesc struct { Capacity, SlotCount, PayloadType uint32; Notify bool }
 type WaitResult struct { Changed bool; Generation uint32; Err error }           // Wait's results
 
@@ -595,7 +612,7 @@ type Error struct {
     Op      string                            // e.g. "open writer", "publish"
     Channel string
     Code    Code
-    Errno   syscall.Errno                     // ErrSys only, else 0
+    Errno   syscall.Errno                     // ErrSys only, else 0; package syscall's value
     Msg     string                            // the binding's own text, if any
 }
 func (e *Error) Is(target error) bool          // target == e.Code
@@ -668,12 +685,14 @@ var ErrClosed error
     goroutine waits again, with no timeout. Goroutines don't keep a Go program
     alive, so it needs no shutdown. The token is a counter, not a Go
     pointer.
-  - Without `futex_waitv` (`psmsgr_waitset_open` returns `NOTSUP`: Linux <
-    5.16, qemu-user), every `WaitChan` runs `Wait`'s loop on a goroutine
+  - Without waitsets (`psmsgr_waitset_open` returns `NOTSUP`: Windows,
+    Linux < 5.16, qemu-user), every `WaitChan` runs `Wait`'s loop on a goroutine
     of its own, a thread per reader. Then `ctx` and `Close` stop it
     within 100 ms, as they stop `Wait`, instead of at once, and the
     generation comes from a `peek` after the wait (0 if the value is gone
-    by then; an `Attached` it carries goes to the next result).
+    by then; an `Attached` it carries goes to the next result). A change or
+    timeout in the slice during which `ctx` ended or the reader was closed
+    may still be the result.
   - Until the result is delivered, the reader belongs to the wait, as the
     C API requires: `Wait`, `WriterAlive` and another `WaitChan` fail with
     `ErrState`, and the other calls must not be made. `Close` is allowed:

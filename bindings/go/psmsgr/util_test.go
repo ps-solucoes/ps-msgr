@@ -8,9 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/ps-solucoes/ps-msgr/bindings/go/psmsgr"
@@ -73,13 +73,16 @@ func genAfter(gen uint32, n int) uint32 {
 	return gen
 }
 
-func inode(t *testing.T, path string) uint64 {
+// fileAt identifies the file at path now, for os.SameFile.
+func fileAt(t *testing.T, path string) os.FileInfo {
 	t.Helper()
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
-		t.Fatal(err)
+	st := must[os.FileInfo](t)(os.Stat(path))
+	// Windows looks the file's ID up at the first comparison: here, before
+	// another file takes the path.
+	if !os.SameFile(st, st) {
+		t.Fatalf("%s: no file ID", path)
 	}
-	return st.Ino
+	return st
 }
 
 func must[T any](t *testing.T) func(T, error) T {
@@ -153,17 +156,31 @@ type childWriter struct {
 	stdin io.Closer
 }
 
-func startChildWriter(t *testing.T, dir string, sequences ...uint64) *childWriter {
+// interopHelper is a run of tests/interop_helper from the build tree. On
+// Windows it finds psmsgr-1.dll through PATH.
+func interopHelper(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	build := os.Getenv("PSMSGR_BUILD_DIR")
 	if build == "" {
 		t.Skip("PSMSGR_BUILD_DIR is not set, so there is no build tree with tests/interop_helper")
 	}
-	args := []string{"write", dir, chanName, "--hold"}
+	cmd := exec.Command(filepath.Join(build, "tests", "interop_helper"), args...)
+	if runtime.GOOS == "windows" {
+		cmd.Env = append(os.Environ(), "PATH="+build+";"+os.Getenv("PATH"))
+	}
+	return cmd
+}
+
+func startChildWriter(t *testing.T, dir string, sequences ...uint64) *childWriter {
+	t.Helper()
+	args := []string{"write", ".", chanName, "--hold"}
 	for _, s := range sequences {
 		args = append(args, strconv.FormatUint(s, 10))
 	}
-	cmd := exec.Command(filepath.Join(build, "tests", "interop_helper"), args...)
+	cmd := interopHelper(t, args...)
+	// The directory as ".": on Windows the helper takes its arguments in the
+	// ANSI code page.
+	cmd.Dir = dir
 	stdin := must[io.WriteCloser](t)(cmd.StdinPipe())
 	stdout := must[io.ReadCloser](t)(cmd.StdoutPipe())
 	if err := cmd.Start(); err != nil {
@@ -189,7 +206,8 @@ func startChildWriter(t *testing.T, dir string, sequences ...uint64) *childWrite
 	return c
 }
 
-// kill sends SIGKILL: the writer lock goes with the process.
+// kill sends SIGKILL (TerminateProcess): the writer lock goes with the
+// process, on Windows a moment after it has ended.
 func (c *childWriter) kill() {
 	if c.cmd.ProcessState == nil {
 		c.cmd.Process.Kill()
