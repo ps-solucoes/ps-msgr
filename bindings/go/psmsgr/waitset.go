@@ -64,10 +64,10 @@ type WaitResult struct {
 //
 // The waits share waitsets (one per 127 readers), each served by a
 // goroutine that the first wait starts and that ends after 10 s without
-// waits. Where the kernel lacks futex_waitv (Linux < 5.16, qemu-user),
-// each wait runs on a goroutine of its own instead, which ctx and Close
-// stop within 100 ms, as they stop Wait. The goroutines don't keep the
-// program from exiting.
+// waits. Without waitsets (Windows, Linux < 5.16, qemu-user), each wait
+// runs on a goroutine of its own instead, which ctx and Close stop within
+// 100 ms, as they stop Wait. The goroutines don't keep the program from
+// exiting.
 func (r *Reader) WaitChan(ctx context.Context, lastGeneration uint32, timeout time.Duration) <-chan WaitResult {
 	ch := make(chan WaitResult, 1)
 	h, err := r.acquire("wait", true)

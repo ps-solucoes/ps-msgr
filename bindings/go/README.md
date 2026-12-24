@@ -2,8 +2,9 @@
 
 `psmsgr` is a cgo binding of `libpsmsgr`: state channels publish the latest
 value of a payload from one writer to many readers through shared memory.
-Go 1.24 or later (trixie ships 1.24), no dependencies. The interface is
-specified in [`spec/bindings.md`](../../spec/bindings.md).
+Go 1.24 or later (trixie ships 1.24), on Linux and on Windows (x64), no
+dependencies. The interface is specified in
+[`spec/bindings.md`](../../spec/bindings.md).
 
 ## Install
 
@@ -11,11 +12,11 @@ specified in [`spec/bindings.md`](../../spec/bindings.md).
 go get github.com/ps-solucoes/ps-msgr/bindings/go/psmsgr
 ```
 
-The package links `libpsmsgr` at build time, like a C program, so building
-needs cgo and the `libpsmsgr-dev` package (headers, `libpsmsgr.so`,
-`libpsmsgr.a`), and the executable needs `libpsmsgr.so.1` (the `libpsmsgr1`
-package) at run time. For a library that isn't installed, such as a build
-tree, point cgo and the loader at it:
+The package links `libpsmsgr` at build time, like a C program. For Windows,
+see [below](#windows). On Linux, building needs cgo and the `libpsmsgr-dev`
+package (headers, `libpsmsgr.so`, `libpsmsgr.a`), and the executable needs
+`libpsmsgr.so.1` (the `libpsmsgr1` package) at run time. For a library that
+isn't installed, such as a build tree, point cgo and the loader at it:
 
 ```sh
 export CGO_CFLAGS="-I$PWD/include" CGO_LDFLAGS="-L$PWD/build/release"
@@ -33,7 +34,60 @@ Unlike the Python and C# bindings, the package doesn't read
 `PSMSGR_LIBRARY`: the dynamic linker loads the library before any Go code
 runs. `LD_LIBRARY_PATH` does that job.
 
+## Windows
+
+Windows 11 24H2 and later, or Windows Server 2025, x64. Building needs:
+
+- a MinGW C compiler for the UCRT:
+  [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases)
+  (`llvm-mingw-<date>-ucrt-x86_64.zip`) or MSYS2's
+  `mingw-w64-ucrt-x86_64-gcc`. cgo does not take MSVC;
+- `psmsgr-<version>-win-x64.zip` from the
+  [GitHub release](https://github.com/ps-solucoes/ps-msgr/releases).
+
+With both unpacked, in PowerShell:
+
+```powershell
+$env:PATH = "C:\llvm-mingw\bin;$env:PATH"  # Go runs its gcc
+$env:CGO_CFLAGS = "-IC:\psmsgr\include"    # a path with a space: "'-IC:\my libs\include'"
+$env:CGO_LDFLAGS = "-LC:\psmsgr\lib"
+go build
+copy C:\psmsgr\bin\psmsgr-1.dll .         # beside the executable
+```
+
+Windows looks for `psmsgr-1.dll` beside the executable, then on `PATH`;
+without it the program does not start. `go run` and `go test` put the
+executable in a temporary directory, so they need `C:\psmsgr\bin` on `PATH`.
+`go build -tags psmsgr_static` needs no DLL.
+
+At run time:
+
+- **The channel directory is required:** `WriterOptions.Dir` and the `dir`
+  argument, or `PSMSGR_DIR`. Without one, opening fails with `ErrInval`. It
+  must exist, on a local NTFS volume.
+- **Empty it at every boot, before any process opens a channel.** Channels
+  are ordinary files there and survive a reboot, and after a power loss one
+  can hold a torn value that passes every check.
+- Access control is the directory's ACL; `WriterOptions.Mode` is validated,
+  then ignored.
+- After a crash, the writer lock can stay held for a few seconds: retry
+  `ErrWriterExists` when restarting a writer.
+- Each pending `WaitChan` blocks a thread.
+
+The details are in
+[`spec/state-channel.md`, section 9](../../spec/state-channel.md#9-windows).
+
+On Linux, llvm-mingw's Linux build cross-builds for Windows:
+
+```sh
+CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-clang \
+    CGO_CFLAGS="-I$HOME/psmsgr/include" CGO_LDFLAGS="-L$HOME/psmsgr/lib" go build
+```
+
 ## Usage
+
+On Windows, set `PSMSGR_DIR` or pass a directory to both opens first: there
+is no default.
 
 ```go
 import "github.com/ps-solucoes/ps-msgr/bindings/go/psmsgr"
@@ -107,7 +161,7 @@ for {
   error or a panic aborts it. It pays off only when the value is built in
   `buf` and is a few KiB or larger; otherwise use `Publish`.
 - `Peek` returns the generation, length and timestamp without copying.
-  `info.Age()` is the value's age on `CLOCK_MONOTONIC` (`NowNs()`).
+  `info.Age()` is the value's age on the library's clock (`NowNs()`).
 - No value yet is not an error: the reads return `ok == false`.
 - `Wait` takes a `context.Context`, and `psmsgr.NoTimeout` waits until a
   change or the end of the context.
@@ -116,7 +170,7 @@ for {
   from next, or `Err`). Until then the reader belongs to the wait: cancel
   the context (then receive) or `Close` the reader to take it back. The
   waits share one goroutine per 127 readers (a libpsmsgr waitset), which
-  ends after 10 s without waits; without `futex_waitv` (Linux < 5.16,
+  ends after 10 s without waits; without waitsets (Windows, Linux < 5.16,
   qemu-user) each wait gets a goroutine of its own.
 
   ```go
@@ -139,9 +193,10 @@ for {
   ```
 
 - Channels live in `/dev/shm` unless `WriterOptions.Dir` (or the `dir`
-  argument) or `$PSMSGR_DIR` says otherwise.
+  argument) or `$PSMSGR_DIR` says otherwise. Windows has no default.
 - Errors are `*psmsgr.Error`s: `Code` is the library's result code, `Errno`
-  the system error for `ErrSys`. `errors.Is(err, psmsgr.ErrWriterExists)`
+  the system error for `ErrSys`, one of package `syscall`'s values on
+  Windows too (`syscall.EACCES`). `errors.Is(err, psmsgr.ErrWriterExists)`
   and `errors.Is(err, fs.ErrNotExist)` work. `ErrBusy` is transient: retry.
 - Handles are not safe for concurrent use: use one per goroutine. The
   exception: closing a reader from another goroutine stops its `Wait` with
@@ -176,4 +231,5 @@ dynamically, with the race detector and linked statically, and the
 benchmarks for a few iterations. If `build/armhf-release` has been built
 (`cmake --preset armhf-release && cmake --build --preset armhf-release`),
 it also cross-builds the tests for `linux/arm` and runs them under
-`qemu-arm`. `go test -bench .` in `psmsgr/` measures the per-call cost.
+`qemu-arm`. On a Windows host, run it in Git's `bash` after the
+`win-release` preset, with Go on `PATH`. `go test -bench .` in `psmsgr/` measures the per-call cost.

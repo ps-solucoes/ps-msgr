@@ -7,6 +7,20 @@ as described in [`spec/README.md`](spec/README.md).
 
 ## [Unreleased]
 
+### Added
+
+- `psmsgr` (Go) on Windows 11 24H2 and later and Windows Server 2025, x64,
+  with a MinGW compiler for the UCRT, against the release's
+  `psmsgr-<version>-win-x64.zip`: linked to `psmsgr-1.dll`, or statically with
+  `psmsgr_static`. Each pending `WaitChan` uses a thread there.
+
+### Fixed
+
+- `psmsgr` (Go): the `psmsgr_static` build with Go 1.26 and later, which refuse
+  its former linker flag.
+- `psmsgr` (Go): `Info.Age` is 0, not negative, for a timestamp ahead of the
+  clock.
+
 ## [1.2.0] - 2026-12-22
 
 Library 1.2.0, now also for Windows, with no change to its functions or to

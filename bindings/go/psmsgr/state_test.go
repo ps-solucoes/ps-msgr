@@ -26,7 +26,8 @@ func TestCreateThenReuse(t *testing.T) {
 	opts := psmsgr.WriterOptions{PayloadType: 0x1234, Mode: 0o640}
 	w := c.writer(16, opts)
 	for _, p := range []string{c.dataPath(), c.lockPath()} {
-		if st := must[os.FileInfo](t)(os.Stat(p)); st.Mode().Perm() != 0o640 {
+		// Windows ignores the mode: the files inherit the directory's ACL.
+		if st := must[os.FileInfo](t)(os.Stat(p)); runtime.GOOS != "windows" && st.Mode().Perm() != 0o640 {
 			t.Fatalf("%s: mode %v", p, st.Mode())
 		}
 	}
@@ -44,11 +45,11 @@ func TestCreateThenReuse(t *testing.T) {
 		t.Fatalf("generation %d after %d", gen, first)
 	}
 	must[uint32](t)(w.Publish([]byte("three")))
-	ino := inode(t, c.dataPath())
+	file := fileAt(t, c.dataPath())
 	w.Close()
 
 	w = c.writer(16, opts)
-	if inode(t, c.dataPath()) != ino {
+	if !os.SameFile(fileAt(t, c.dataPath()), file) {
 		t.Fatal("the channel file was replaced")
 	}
 	gen := must[uint32](t)(w.Publish([]byte("four")))
@@ -99,9 +100,9 @@ func TestMismatchAndRecreate(t *testing.T) {
 		t.Fatalf("generation %d, want %d", info.Generation, oldGen)
 	}
 
-	ino := inode(t, c.dataPath())
+	file := fileAt(t, c.dataPath())
 	w = c.writer(32, psmsgr.WriterOptions{Recreate: true})
-	if inode(t, c.dataPath()) == ino {
+	if os.SameFile(fileAt(t, c.dataPath()), file) {
 		t.Fatal("the channel file was not replaced")
 	}
 	if w.Capacity() != 32 {
@@ -122,9 +123,9 @@ func TestMismatchAndRecreate(t *testing.T) {
 	w.Close()
 
 	// Recreate on a compatible file is a plain reuse.
-	ino = inode(t, c.dataPath())
+	file = fileAt(t, c.dataPath())
 	c.writer(32, psmsgr.WriterOptions{Recreate: true}).Close()
-	if inode(t, c.dataPath()) != ino {
+	if !os.SameFile(fileAt(t, c.dataPath()), file) {
 		t.Fatal("the channel file was replaced")
 	}
 }
@@ -157,7 +158,12 @@ func TestSecondWriterOtherProcess(t *testing.T) {
 		t.Fatal("the child writer is not alive")
 	}
 	child.kill()
-	if must[bool](t)(r.WriterAlive()) {
+	alive := must[bool](t)(r.WriterAlive())
+	for end := time.Now().Add(5 * time.Second); runtime.GOOS == "windows" && alive && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+		alive = must[bool](t)(r.WriterAlive())
+	}
+	if alive {
 		t.Fatal("alive after SIGKILL")
 	}
 	var s motorStatus
@@ -172,6 +178,22 @@ func TestSecondWriterOtherProcess(t *testing.T) {
 	w.Close()
 	if must[bool](t)(r.WriterAlive()) {
 		t.Fatal("alive after Close")
+	}
+}
+
+func TestReaderOtherProcess(t *testing.T) {
+	c := newChannel(t)
+	w := c.writer(24, psmsgr.WriterOptions{PayloadType: motorStatusV1})
+	must[uint32](t)(psmsgr.PublishValue(w, &motorStatus{Sequence: 7, SpeedRpm: 1500, CurrentA: 2.5, TemperatureC: 41}))
+	for command, want := range map[string]string{
+		"read":  `"value":{"sequence":7,"speed_rpm":1500,"current_a":2.5,"temperature_c":41}`,
+		"alive": `{"alive":true}`,
+	} {
+		cmd := interopHelper(t, command, ".", chanName)
+		cmd.Dir = c.dir
+		if out := must[[]byte](t)(cmd.Output()); !strings.Contains(string(out), want) {
+			t.Errorf("interop_helper %s: %s", command, out)
+		}
 	}
 }
 
@@ -386,6 +408,16 @@ func TestPeekTimestamps(t *testing.T) {
 			t.Fatalf("age %v", age)
 		}
 		prev = info.TimestampNs
+	}
+}
+
+func TestAgeOfTimestampAheadIsZero(t *testing.T) {
+	now := psmsgr.NowNs()
+	if age := (psmsgr.Info{TimestampNs: now + uint64(time.Hour)}).Age(); age != 0 {
+		t.Fatalf("age %v", age)
+	}
+	if age := (psmsgr.Info{TimestampNs: now - 1000}).Age(); age < 1000 || age > 10*time.Second {
+		t.Fatalf("age %v", age)
 	}
 }
 
@@ -797,11 +829,22 @@ func TestSystemErrors(t *testing.T) {
 	if e.Errno != syscall.ENOENT || !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, psmsgr.ErrSys) {
 		t.Fatalf("error %+v", e)
 	}
-	if e.Error() != `psmsgr: open writer "chan": no such file or directory` {
+	text := "no such file or directory"
+	if runtime.GOOS == "windows" { // the system's, which can be localized
+		text = syscall.ENOENT.Error()
+	}
+	if e.Error() != `psmsgr: open writer "chan": `+text {
 		t.Fatalf("message %q", e.Error())
 	}
+}
 
-	if err := os.Symlink(filepath.Join(c.dir, "elsewhere"), c.dataPath()); err != nil {
+func TestSymbolicLinkIsRefused(t *testing.T) {
+	c := newChannel(t)
+	err := os.Symlink(filepath.Join(c.dir, "elsewhere"), c.dataPath())
+	if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) { // ERROR_PRIVILEGE_NOT_HELD
+		t.Skip("this Windows account cannot create symbolic links")
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = c.open(8, psmsgr.WriterOptions{})
@@ -812,6 +855,35 @@ func TestSystemErrors(t *testing.T) {
 	_, _, err = r.Peek()
 	if e := wantCode(t, err, psmsgr.ErrSys); e.Errno != syscall.ELOOP || e.Op != "peek" {
 		t.Fatalf("error %+v", e)
+	}
+}
+
+// Directories are UTF-8 for the library, whatever the system's code page.
+func TestDirectoryNames(t *testing.T) {
+	for what, name := range map[string]string{
+		"non-ASCII": "dír with spaces-日本",
+		// Beyond MAX_PATH on Windows.
+		"long": filepath.Join(strings.Repeat("d", 150), strings.Repeat("e", 150)),
+	} {
+		t.Run(what, func(t *testing.T) {
+			c := newChannel(t)
+			c.dir = filepath.Join(c.dir, name)
+			if err := os.MkdirAll(c.dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.writer(8, psmsgr.WriterOptions{}).Publish([]byte("a"))
+			must[os.FileInfo](t)(os.Stat(c.dataPath()))
+			if data, _, _, err := c.reader().Read(nil); string(data) != "a" {
+				t.Fatalf("Read: %q %v", data, err)
+			}
+			// The same directory from the environment.
+			t.Setenv("PSMSGR_DIR", c.dir)
+			r := must[*psmsgr.Reader](t)(psmsgr.OpenReader(chanName, ""))
+			defer r.Close()
+			if data, _, _, err := r.Read(nil); string(data) != "a" {
+				t.Fatalf("Read: %q %v", data, err)
+			}
+		})
 	}
 }
 
