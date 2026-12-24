@@ -199,9 +199,11 @@ for {
   Windows too (`syscall.EACCES`). `errors.Is(err, psmsgr.ErrWriterExists)`
   and `errors.Is(err, fs.ErrNotExist)` work. `ErrBusy` is transient: retry.
 - Handles are not safe for concurrent use: use one per goroutine. The
-  exception: closing a reader from another goroutine stops its `Wait` with
-  `ErrClosed` within 100 ms. A handle that is garbage collected without
-  `Close` is closed then.
+  exception: another goroutine may `Close` one at any time. The call in
+  progress ends normally, except that a `Wait` stops with `ErrClosed` within
+  100 ms and a `PublishFunc` publishes nothing; later calls return
+  `ErrClosed`. A handle that is garbage collected without `Close` is closed
+  then.
 - The hot path (`Publish`, `PublishValue`, `PublishFunc`, `Read` into a
   reused buffer, `ReadValue`, `Peek`) allocates nothing; the tests check
   it. Each call is one cgo call.

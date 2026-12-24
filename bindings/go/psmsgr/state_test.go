@@ -332,6 +332,12 @@ func TestValues(t *testing.T) {
 	if e := wantCode(t, err, psmsgr.ErrInval); !strings.Contains(e.Error(), "withPointer holds pointers") {
 		t.Fatalf("message %q", e.Error())
 	}
+	// So is no value at all.
+	var none *motorStatus
+	_, err = psmsgr.PublishValue(w, none)
+	wantCode(t, err, psmsgr.ErrInval)
+	_, _, err = psmsgr.ReadValue(r, none)
+	wantCode(t, err, psmsgr.ErrInval)
 	// Arrays and nested structs of plain data are fine.
 	type nested struct {
 		A [3]uint16
@@ -346,6 +352,44 @@ func TestValues(t *testing.T) {
 	ok[psmsgr.Info](t)(psmsgr.ReadValue(r, &v2))
 	if v2 != v {
 		t.Fatalf("ReadValue: %+v", v2)
+	}
+}
+
+// application holds payloads beside Go pointers.
+type application struct {
+	w      *psmsgr.Writer
+	r      *psmsgr.Reader
+	status motorStatus
+	buf    [32]byte
+}
+
+var app application
+
+// A payload may be a field of a variable that also holds Go pointers: C gets
+// the payload only, so cgo must not check the rest.
+func TestPayloadBesideGoPointers(t *testing.T) {
+	for name, a := range map[string]*application{"heap": new(application), "package": &app} {
+		t.Run(name, func(t *testing.T) {
+			c := newChannel(t)
+			a.w = c.writer(32, psmsgr.WriterOptions{})
+			a.r = c.reader()
+			a.status = motorStatus{Sequence: 1}
+			must[uint32](t)(psmsgr.PublishValue(a.w, &a.status))
+			a.status = motorStatus{}
+			ok[psmsgr.Info](t)(psmsgr.ReadValue(a.r, &a.status))
+			if a.status.Sequence != 1 {
+				t.Fatalf("ReadValue: %+v", a.status)
+			}
+			must[uint32](t)(a.w.Publish(a.buf[:copy(a.buf[:], "bytes")]))
+			a.buf = [32]byte{}
+			if data, _, _, err := a.r.Read(a.buf[:0]); err != nil || string(data) != "bytes" || &data[0] != &a.buf[0] {
+				t.Fatalf("Read: %q %v", data, err)
+			}
+			must[uint32](t)(a.w.Publish(a.buf[:0]))
+			if data, _, got, err := a.r.Read(a.buf[len(a.buf):]); err != nil || !got || len(data) != 0 {
+				t.Fatalf("Read: %q %v %v", data, got, err)
+			}
+		})
 	}
 }
 

@@ -22,6 +22,7 @@ import "C"
 import (
 	"runtime"
 	"strconv"
+	"sync"
 	"unsafe"
 )
 
@@ -37,12 +38,17 @@ type WriterOptions struct {
 }
 
 // Writer is the single writer of a channel. It is not safe for concurrent
-// use.
+// use, except that another goroutine may Close it at any time.
 type Writer struct {
-	h        *C.psmsgr_state_writer
 	name     string
 	capacity uint32
 	cleanup  runtime.Cleanup
+
+	// mu keeps Close from freeing the handle under a call. It is not held
+	// while PublishFunc's build runs, which may call the writer.
+	mu       sync.Mutex
+	h        *C.psmsgr_state_writer // nil once closed
+	building bool                   // build runs: after a Close, PublishFunc closes the handle
 }
 
 // OpenWriter opens or creates the channel name with room for payloads of up
@@ -106,21 +112,23 @@ func (w *Writer) Capacity() uint32 { return w.capacity }
 // Publish copies data into the channel and returns its generation. It fails
 // with ErrTooBig if data is longer than the capacity.
 func (w *Writer) Publish(data []byte) (uint32, error) {
-	if uint64(len(data)) > uint64(w.capacity) {
-		if w.h == nil {
-			return 0, ErrClosed
-		}
-		return 0, w.tooBig("publish", len(data))
-	}
-	return w.publish(unsafe.Pointer(unsafe.SliceData(data)), C.uint32_t(len(data)))
-}
-
-func (w *Writer) publish(data unsafe.Pointer, n C.uint32_t) (uint32, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.h == nil {
 		return 0, ErrClosed
 	}
+	if uint64(len(data)) > uint64(w.capacity) {
+		return 0, w.tooBig("publish", len(data))
+	}
+	var rc C.int
 	var gen C.uint32_t
-	rc := C.psmsgr_state_publish(w.h, data, n, &gen)
+	if len(data) == 0 {
+		rc = C.psmsgr_state_publish(w.h, nil, 0, &gen)
+	} else {
+		// Spelled &data[0], cgo checks only data for Go pointers; for any
+		// other expression, the whole variable that data is a part of.
+		rc = C.psmsgr_state_publish(w.h, unsafe.Pointer(&data[0]), C.uint32_t(len(data)), &gen)
+	}
 	runtime.KeepAlive(w)
 	if rc != C.PSMSGR_OK {
 		return 0, newError("publish", w.name, rc, nil)
@@ -132,32 +140,39 @@ func (w *Writer) publish(data unsafe.Pointer, n C.uint32_t) (uint32, error) {
 // build gets the slot to write into, Capacity bytes (32-byte aligned), and
 // returns the value's length. If build returns an error or panics, or the
 // length is out of range, readers keep the previous value. buf is shared
-// memory: it must not be used after build returns.
+// memory: it must not be used after build returns. If the writer is closed
+// while build runs, buf stays valid, nothing is published, and PublishFunc
+// returns ErrClosed, or build's error.
 //
 // It saves Publish's copy only when the value is built in buf; a value that
 // is already in a buffer of its own gains nothing. On the BeagleBone Black
 // the saving is negligible up to 256 B and about half at 64 KiB.
 func (w *Writer) PublishFunc(build func(buf []byte) (int, error)) (uint32, error) {
-	if w.h == nil {
-		return 0, ErrClosed
-	}
-	var p unsafe.Pointer
-	if rc := C.psmsgr_state_begin(w.h, &p); rc != C.PSMSGR_OK {
-		return 0, newError("begin", w.name, rc, nil)
+	h, p, err := w.begin()
+	if err != nil {
+		return 0, err
 	}
 	committed := false
-	defer func() {
-		// Close aborts an open begin itself.
-		if !committed && w.h != nil {
-			C.psmsgr_state_abort(w.h)
+	defer func() { // also when build panics
+		if committed {
+			return
 		}
-		runtime.KeepAlive(w)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.building = false
+		if w.h == nil { // closed during build
+			C.psmsgr_state_writer_close(h)
+		} else {
+			C.psmsgr_state_abort(h)
+		}
 	}()
 	n, err := build(unsafe.Slice((*byte)(p), w.capacity))
 	if err != nil {
 		return 0, err
 	}
-	if w.h == nil { // build closed the writer
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.h == nil {
 		return 0, ErrClosed
 	}
 	if n < 0 {
@@ -167,11 +182,27 @@ func (w *Writer) PublishFunc(build func(buf []byte) (int, error)) (uint32, error
 		return 0, w.tooBig("commit", n)
 	}
 	var gen C.uint32_t
-	if rc := C.psmsgr_state_commit(w.h, C.uint32_t(n), &gen); rc != C.PSMSGR_OK {
+	if rc := C.psmsgr_state_commit(h, C.uint32_t(n), &gen); rc != C.PSMSGR_OK {
 		return 0, newError("commit", w.name, rc, nil)
 	}
 	committed = true
+	w.building = false
 	return uint32(gen), nil
+}
+
+// begin opens PublishFunc's slot, at p. From here until building is false
+// again, the handle h is PublishFunc's to close.
+func (w *Writer) begin() (h *C.psmsgr_state_writer, p unsafe.Pointer, _ error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.h == nil {
+		return nil, nil, ErrClosed
+	}
+	if rc := C.psmsgr_state_begin(w.h, &p); rc != C.PSMSGR_OK {
+		return nil, nil, newError("begin", w.name, rc, nil)
+	}
+	w.building = true
+	return w.h, p, nil
 }
 
 func (w *Writer) tooBig(op string, n int) error {
@@ -180,13 +211,23 @@ func (w *Writer) tooBig(op string, n int) error {
 }
 
 // Close releases the writer lock; the channel and its last value remain.
-// It is idempotent and returns nil.
+// It is idempotent and returns nil. Another goroutine may call it at any
+// time: it waits for a Publish or PublishValue in progress, and calls that
+// start afterwards return ErrClosed.
+//
+// While PublishFunc's build runs, Close returns at once, whether build or
+// another goroutine calls it. The writer lock is released when PublishFunc
+// returns: opening the channel again before that fails with ErrWriterExists.
 func (w *Writer) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.h == nil {
 		return nil
 	}
 	w.cleanup.Stop()
-	C.psmsgr_state_writer_close(w.h)
+	if !w.building {
+		C.psmsgr_state_writer_close(w.h)
+	}
 	w.h = nil
 	return nil
 }

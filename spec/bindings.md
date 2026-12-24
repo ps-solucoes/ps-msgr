@@ -548,7 +548,9 @@ No dependencies beyond the standard library. Released with tags
   `Peek`, `NowNs`) allocates nothing, which the tests check. Each call is
   one cgo call.
 - Payload bytes pass to C in place: Go memory without Go pointers, as cgo
-  requires. Names and directories are copied to C strings (`C.CString`),
+  requires. They may be part of a variable that does hold some, such as a
+  field beside a `*Writer`: the call's argument is spelled `&b[0]`, for which
+  cgo checks only `b`, not the whole variable. Names and directories are copied to C strings (`C.CString`),
   only when opening and in `Unlink`.
 - `errno` comes from cgo's two-result call form, for the calls that can
   return `PSMSGR_E_SYS`. `Error.Errno` holds package `syscall`'s value for
@@ -647,7 +649,10 @@ var ErrClosed error
   length it returns. An error from `build`, a panic, or a length out of
   range aborts instead. The slice aliases shared memory and must not be
   used after `build` returns; a callback, rather than a begin/commit pair,
-  makes that the natural scope.
+  makes that the natural scope. A `Close` while `build` runs returns at
+  once, and the slice stays valid: when `build` returns, `PublishFunc`
+  publishes nothing, closes the native handle (which releases the writer
+  lock) and returns `ErrClosed`, or `build`'s error.
 - `Wait`: a timeout of 0 polls once, a positive one is rounded up to whole
   milliseconds (so it never becomes a poll), and a negative one
   (`NoTimeout`) waits indefinitely; any `time.Duration` works, since the
@@ -698,12 +703,17 @@ var ErrClosed error
   - A reader with a wait pending stays reachable from the set, so it is
     not garbage collected; cancel `ctx` or `Close` it.
 - Handles are not safe for concurrent use, like the C handles. The
-  exception: another goroutine may `Close` a reader during `Wait`,
-  `WriterAlive` or `WaitChan`. These take the handle under the reader's
-  mutex and count themselves; `Close` returns at once (after a `WaitChan`'s
-  `remove`), and the last of them to return closes the native handle. The other calls read the handle
-  without the mutex (a `Close` concurrent with them is a data race, as
-  with any Go value), so the hot path takes no lock.
+  exception: another goroutine may `Close` a handle at any time. Calls that
+  start after it return `ErrClosed`; one in progress is safe:
+  - The short calls (`Read`, `ReadValue`, `Peek`, `Describe`, `Publish`,
+    `PublishValue`) hold the handle's mutex, so `Close` waits for them, and
+    they return their normal result.
+  - `Wait`, `WriterAlive` and `WaitChan` take the handle under the mutex and
+    count themselves; `Close` returns at once (after a `WaitChan`'s
+    `remove`), and the last of them to return closes the native handle.
+  - `PublishFunc` holds the mutex for `begin` and for `commit`, not while
+    `build` runs, so `build` may call the writer: `Close` (above), and the
+    publishes, which fail with `ErrState`.
 - `Close` is idempotent and returns `nil`. `runtime.AddCleanup` closes a
   handle that is garbage collected without `Close`; `Close` cancels it.
 - Payload structs need fixed-width fields and explicit padding to match C

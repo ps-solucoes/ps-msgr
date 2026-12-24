@@ -20,6 +20,15 @@ as described in [`spec/README.md`](spec/README.md).
   its former linker flag.
 - `psmsgr` (Go): `Info.Age` is 0, not negative, for a timestamp ahead of the
   clock.
+- `psmsgr` (Go): `Publish`, `PublishValue`, `Read` and `ReadValue` no longer
+  panic with "cgo argument has Go pointer to unpinned Go pointer" when the
+  payload is a field of a struct that also holds Go pointers.
+- `psmsgr` (Go): another goroutine may `Close` a `Reader` or a `Writer` during
+  any call; before, that could end the process with a SIGSEGV. The call in
+  progress ends safely, and later ones return `ErrClosed`. A `Close` while
+  `PublishFunc`'s `build` runs now releases the writer lock when `PublishFunc`
+  returns, not at once: reopening the channel inside `build` fails with
+  `ErrWriterExists`.
 
 ## [1.2.0] - 2026-12-22
 
