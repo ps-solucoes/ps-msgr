@@ -20,9 +20,19 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
-from conftest import CHAN, WINDOWS, Helper, data_path, gen_after, lock_path, put_refused
+from conftest import (
+    CHAN,
+    WINDOWS,
+    Helper,
+    data_path,
+    gen_after,
+    interrupt,
+    lock_path,
+    put_refused,
+)
 
 from ps_msgr import (
     ChannelBusyError,
@@ -540,6 +550,73 @@ def test_close_stops_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             assert len(closed) == 1
             with pytest.raises(ValueError, match="closed"):
                 r.writer_alive()
+
+
+@pytest.mark.parametrize(
+    ("native", "call"),
+    [
+        ("state_read", lambda r: r.read()),
+        ("state_describe_sized", lambda r: r.read()),  # to size the receive buffer
+        ("state_read", lambda r: r.read_into(bytearray(8))),
+        ("state_read", lambda r: r.read_into(memoryview(bytearray(8)))),
+        ("state_peek", lambda r: r.peek()),
+        ("state_describe_sized", lambda r: r.describe()),
+        ("state_publish", lambda w: w.publish(b"a")),
+        ("state_publish", lambda w: w.publish(bytearray(b"a"))),
+        ("state_publish", lambda w: w.publish(memoryview(bytearray(b"a")))),
+    ],
+)
+def test_close_between_check_and_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: str, call: Callable[[Any], object]
+) -> None:
+    with StateWriter(CHAN, 8, directory=tmp_path) as w, StateReader(CHAN, directory=tmp_path) as r:
+        w.publish(b"a")
+        handle = w if native == "state_publish" else r
+        fn = getattr(_native, native)
+
+        def closed_before(*args: Any) -> int:
+            handle.close()  # as another thread can, once the call has got the handle
+            rc: int = fn(*args)
+            return rc
+
+        monkeypatch.setattr(_native, native, closed_before)
+        with pytest.raises(ValueError, match="closed"):
+            call(handle)
+
+
+def test_invalid_argument_is_not_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with StateReader(CHAN, directory=tmp_path) as r:
+        monkeypatch.setattr(_native, "state_peek", lambda *_: _native.E_INVAL)
+        with pytest.raises(PsMsgrError) as e:
+            r.peek()
+        assert e.value.code == ErrorCode.INVAL
+
+
+@pytest.mark.parametrize("native", ["state_writer_open", "state_writer_capacity"])
+def test_interrupted_writer_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: str
+) -> None:
+    with monkeypatch.context() as m:
+        interrupt(m, _native, native)
+        with pytest.raises(KeyboardInterrupt) as e:
+            StateWriter(CHAN, 8, directory=tmp_path)
+    StateWriter(CHAN, 8, directory=tmp_path).close()  # the lock is free
+    del e  # it kept the writer alive, so that its finalizer did not free the lock
+
+
+def test_interrupted_reader_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[Any] = []
+    close = StateReader._close_fn
+
+    def recording_close(h: Any) -> None:
+        closed.append(h)
+        close(h)
+
+    monkeypatch.setattr(StateReader, "_close_fn", staticmethod(recording_close))
+    interrupt(monkeypatch, _native, "state_reader_open")
+    with pytest.raises(KeyboardInterrupt):
+        StateReader(CHAN, directory=tmp_path)
+    assert len(closed) == 1 and closed[0]
 
 
 needs_sigalrm = pytest.mark.skipif(

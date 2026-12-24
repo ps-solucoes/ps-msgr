@@ -110,12 +110,25 @@ The rules that apply to all of them (Go differs where its section says so):
   closes a forgotten handle and emits a `ResourceWarning`, like an unclosed
   file. Calls on a closed handle raise `ValueError`. Like the C handles,
   the objects are not thread-safe: use one per thread.
-- The one exception: another thread may `close()` a reader during `wait` or
+- The exception is `close()`. Another thread may close a reader during `wait` or
   `writer_alive`, which release the GIL. `close()` returns at once and the
   reader counts as closed; the call in progress closes the native handle
   when it returns, and `wait` raises `ValueError` before its next slice.
   This is the way to stop a thread blocked in `wait(timeout=None)`. A
   per-reader lock and a count of those calls in progress implement it.
+- Another thread may also `close()` a reader or a writer during or just
+  before any other call: the call returns its result or raises `ValueError`.
+  These calls need no lock, because they keep the GIL: `close()` sets the
+  pointer object that they pass to NULL before it frees the native handle,
+  so a call that comes too late gets `PSMSGR_E_INVAL`, which the binding
+  turns into that `ValueError` if the handle is closed. On a free-threaded
+  Python this doesn't hold: there, no `publish`, `read`, `read_into`, `peek`
+  or `describe` may run during a `close()` from another thread.
+- An exception that a signal handler raises while the binding is in a call
+  (`KeyboardInterrupt`, or `SystemExit` from a `SIGTERM` handler) leaves
+  nothing behind: a constructor closes the handle, and with it releases the
+  writer lock, and `wait_async` gives the reader back, in the fallback below
+  once its thread has left `wait`, within 100 ms.
 - `wait_async` is `wait` for `asyncio` (it needs library 1.1), without a
   blocked thread per reader. It registers the reader in a waitset
   (c-api.md): one thread per set of up to 127 readers waits in
@@ -164,7 +177,9 @@ The rules that apply to all of them (Go differs where its section says so):
     for that long. `wait_async` adds under the reader's lock: a `close()`
     from another thread waits for the add.
   - A set's thread is started before the set is listed: if it cannot
-    start, the set is closed and `wait_async` raises.
+    start, or a signal handler raises meanwhile, the set is closed and
+    `wait_async` raises. The thread, if it runs, finds the set unlisted and
+    ends without touching it.
   - A wait whose loop was closed drops its result. The reader is free
     once the event comes, or the coroutine is closed.
 

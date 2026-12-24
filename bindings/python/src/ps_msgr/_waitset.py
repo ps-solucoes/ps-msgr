@@ -97,6 +97,9 @@ class _Set:
         self.forked = False  # inherited by a fork's child
 
     def run(self) -> None:
+        with _lock:  # held until _set_with_room() has listed the set, or closed it
+            if self not in _sets:
+                return
         events = (_native.WaitsetEvent * _native.WAITSET_MAX)()
         n = c_uint32()
         while True:
@@ -119,9 +122,12 @@ class _Set:
     def _deliver(self, events: Any, n: int) -> None:
         with _lock:
             done = [
-                (self.pending.pop(e.token), e.status, e.generation, e.sys_errno) for e in events[:n]
+                (self.pending.pop(e.token, None), e.status, e.generation, e.sys_errno)
+                for e in events[:n]
             ]
         for reg, status, generation, sys_errno in done:
+            if reg is None:  # register() raised after its add
+                continue
             with reg.lock:
                 reg.done = True
             _call(reg.callback, status, generation, sys_errno)
@@ -150,16 +156,16 @@ def _call(f: Callable[..., None], *args: Any) -> None:
         threading.excepthook(threading.ExceptHookArgs(args))
 
 
-def register(h: Any, last_generation: int, callback: Callback) -> Registration | None:
-    """Adds a reader to a set with room, opening a set and starting its
-    thread when none has room. None if waitsets are not supported."""
+def _set_with_room() -> _Set | None:
+    """Opens a set and starts its thread when none has room. None if waitsets
+    are not supported. Called with ``_lock`` held."""
     global unsupported
-    with _lock:
-        if unsupported:
-            return None
-        s = next((s for s in _sets if len(s.pending) < _native.WAITSET_MAX), None)
-        if s is None:
-            ws = _native.WaitsetPtr()
+    if unsupported:
+        return None
+    s = next((s for s in _sets if len(s.pending) < _native.WAITSET_MAX), None)
+    if s is None:
+        ws = _native.WaitsetPtr()
+        try:
             rc = _native.waitset_open(byref(ws))
             if rc == _native.E_NOTSUP:
                 unsupported = True
@@ -168,23 +174,42 @@ def register(h: Any, last_generation: int, callback: Callback) -> Registration |
                 raise error(rc)
             s = _Set(ws)
             thread = threading.Thread(target=s.run, name="ps_msgr waitset", daemon=True)
-            try:
-                thread.start()
-            except BaseException:
-                _native.waitset_close(ws)
-                raise
-            # Only now: a set without its thread would never deliver.
-            s.thread = thread
-            _sets.append(s)
-            _opened.append(s)
-        reg = Registration(s, h, next(_tokens), callback)
-        # Before the add: the event can come before the add returns.
-        s.pending[reg.token] = reg
-    rc = _native.waitset_add(s.ws, h, last_generation, reg.token)
-    if rc != _native.OK:
+            thread.start()
+        except BaseException:
+            # After a signal handler's the thread may run: it leaves the set alone.
+            _native.waitset_close(ws)
+            raise
+        # Only now: a set without its thread would never deliver.
+        s.thread = thread
+        _opened.append(s)
+        _sets.append(s)
+    return s
+
+
+def register(h: Any, last_generation: int, callback: Callback) -> Registration | None:
+    """Adds a reader to a set with room. None if waitsets are not supported.
+    When it raises, the reader is in no set and the callback will not run,
+    unless it is running already."""
+    reg = None
+    try:
         with _lock:
-            del s.pending[reg.token]
-        raise error(rc)
+            s = _set_with_room()
+            if s is None:
+                return None
+            reg = Registration(s, h, next(_tokens), callback)
+            # Before the add: the event can come before the add returns.
+            s.pending[reg.token] = reg
+        rc = _native.waitset_add(s.ws, h, last_generation, reg.token)
+        if rc != _native.OK:
+            raise error(rc)
+    except BaseException:
+        # A signal handler's can come once the add has returned: the reader is
+        # in the set, or its event is on the way.
+        if reg is not None:
+            _native.waitset_remove(reg.set.ws, h)
+            with _lock:
+                reg.set.pending.pop(reg.token, None)
+        raise
     return reg
 
 

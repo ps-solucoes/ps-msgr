@@ -106,6 +106,14 @@ def _closed(obj: object) -> ValueError:
     return ValueError(f"operation on closed {type(obj).__name__}")
 
 
+def _failed(obj: StateReader | StateWriter, rc: int) -> Exception:
+    """The error of a call that keeps the GIL: it got INVAL for a NULL handle
+    if another thread closed ``obj`` just before."""
+    if rc == _native.E_INVAL and obj.closed:
+        return _closed(obj)
+    return error(rc, obj._name)
+
+
 def _busy(obj: object) -> RuntimeError:
     return RuntimeError(f"{type(obj).__name__} is busy in a wait")
 
@@ -133,7 +141,8 @@ def unlink(name: str, *, directory: StrPath | None = None) -> bool:
 
 class StateWriter:
     """The single writer of a channel: opens or creates it and takes the
-    writer lock. Like the C handle, not thread-safe.
+    writer lock. Like the C handle, not thread-safe, except that any thread
+    may call ``close()``.
 
     ``directory`` defaults to ``$PSMSGR_DIR``, else ``/dev/shm``; Windows has
     no default, and ignores ``mode``."""
@@ -167,13 +176,17 @@ class StateWriter:
         )
         opt.dir = _encode_dir(directory)
         h = _native.WriterPtr()
-        rc = _native.state_writer_open(_encode_name(name), byref(opt), byref(h))
-        if rc != _native.OK:
-            raise error(rc, name)
-        self._h = h
-        self._capacity = int(_native.state_writer_capacity(h))
-        self._gen = c_uint32()
-        self._gen_ref = byref(self._gen)
+        try:
+            rc = _native.state_writer_open(_encode_name(name), byref(opt), byref(h))
+            if rc != _native.OK:
+                raise error(rc, name)
+            self._capacity = int(_native.state_writer_capacity(h))
+            self._gen = c_uint32()
+            self._gen_ref = byref(self._gen)
+            self._h = h
+        except BaseException:  # a signal handler's can come once the writer is open
+            self._close_fn(h)
+            raise
 
     def publish(self, data: bytes | bytearray | memoryview) -> int:
         """Copies and publishes a value; returns its generation. Any
@@ -201,7 +214,7 @@ class StateWriter:
             raise PayloadTooLargeError(_native.E_TOOBIG, filename=self._name)
         rc = _native.state_publish(h, buf, n, self._gen_ref)
         if rc != _native.OK:
-            raise error(rc, self._name)
+            raise _failed(self, rc)
         return self._gen.value
 
     @property
@@ -215,10 +228,13 @@ class StateWriter:
         return self._h is None
 
     def close(self) -> None:
-        """Releases the writer lock; the channel and its last value remain."""
+        """Releases the writer lock; the channel and its last value remain.
+        Another thread may call it at any time: a ``publish`` in progress
+        returns its result or raises ``ValueError``."""
         h, self._h = self._h, None
         if h is not None:
-            self._close_fn(h)
+            p, h.value = h.value, None  # for a publish() that has h: see _native.py
+            self._close_fn(p)
 
     def __enter__(self) -> Self:
         if self._h is None:
@@ -248,8 +264,8 @@ class StateWriter:
 class StateReader:
     """A reader of a channel. Opening always succeeds for a valid name: the
     reader attaches when the channel appears, and follows it when it is
-    recreated. Like the C handle, not thread-safe. ``directory`` as for
-    ``StateWriter``."""
+    recreated. Like the C handle, not thread-safe, except that any thread may
+    call ``close()``. ``directory`` as for ``StateWriter``."""
 
     __slots__ = (
         "_buf",
@@ -277,11 +293,6 @@ class StateReader:
         self._users = 0
         # The wait_async in progress, if any: it owns the handle.
         self._waiter: _AsyncWait | None = None
-        h = _native.ReaderPtr()
-        rc = _native.state_reader_open(_encode_name(name), _encode_dir(directory), byref(h))
-        if rc != _native.OK:
-            raise error(rc, name)
-        self._h = h
         self._info = _native.StateInfo()
         self._info_ref = byref(self._info)
         self._desc = _native.StateDesc()
@@ -294,6 +305,15 @@ class StateReader:
         # An attach consumed by a result that raised: reported by the next
         # result instead.
         self._pending = False
+        h = _native.ReaderPtr()
+        try:
+            rc = _native.state_reader_open(_encode_name(name), _encode_dir(directory), byref(h))
+            if rc != _native.OK:
+                raise error(rc, name)
+            self._h = h
+        except BaseException:  # a signal handler's can come once the reader is open
+            self._close_fn(h)
+            raise
 
     def _handle(self) -> Any:
         h = self._h
@@ -331,7 +351,8 @@ class StateReader:
             self._users -= 1
             last = self._h is None and self._users == 0
         if last:
-            self._close_fn(h)
+            p, h.value = h.value, None
+            self._close_fn(p)
 
     def _attached(self) -> bool:
         attached = self._pending or bool(self._info.flags & _native.INFO_ATTACHED)
@@ -347,7 +368,7 @@ class StateReader:
         elif rc == _native.E_NODATA:
             size = need
         else:
-            raise error(rc, self._name)
+            raise _failed(self, rc)
         size = max(size, need)
         if size != (len(self._buf) if self._buf is not None else 0):
             self._buf = (c_char * size)() if size else None
@@ -375,7 +396,7 @@ class StateReader:
                 return None
             if rc != _native.E_TOOSMALL:
                 self._pending |= attached
-                raise error(rc, self._name)
+                raise _failed(self, rc)
             attached |= self._attached()
             self._fit(h, info.length)
             resized = True
@@ -405,7 +426,7 @@ class StateReader:
                 self._name,
                 f"payload of {info.length} bytes does not fit in a {n}-byte buffer",
             )
-        raise error(rc, self._name)
+        raise _failed(self, rc)
 
     def peek(self) -> StateInfo | None:
         """Generation, length and timestamp of the latest value, without
@@ -420,7 +441,7 @@ class StateReader:
             return StateInfo(info.generation, info.length, info.timestamp_ns, attached)
         if rc == _native.E_NODATA:
             return None
-        raise error(rc, self._name)
+        raise _failed(self, rc)
 
     def wait(self, last_generation: int = 0, timeout: float | None = None) -> bool:
         """Blocks until the generation differs from ``last_generation`` (0:
@@ -428,7 +449,9 @@ class StateReader:
         indefinitely, 0 polls once. False on timeout. Signal handlers run
         while waiting (a KeyboardInterrupt propagates); the wait then
         resumes with the remaining time (PEP 475). A ``close()`` from
-        another thread makes it raise ``ValueError`` within 100 ms."""
+        another thread makes it raise ``ValueError`` at the end of the current
+        slice of about 100 ms, unless a change or the timeout in that slice
+        ends it first."""
         last = _u32("last_generation", last_generation)
         t = _timeout_ns(timeout)
         deadline = None if t is None else _clock_ns() + t
@@ -475,25 +498,28 @@ class StateReader:
         if t == 0:
             return self.wait(last, 0)
         waiter = _AsyncWait(self, asyncio.get_running_loop(), last)
-        # Under the lock, so that a close() from another thread finds the
-        # registration complete.
-        with self._lock:
-            h = self._h
-            if h is None:
-                raise _closed(self)
-            if self._waiter is not None or self._users:
-                raise _busy(self)
-            waiter.reg = _waitset.register(h, last, waiter.event)
-            if waiter.reg is None:
-                self._users += 1  # the thread fallback: a close() leaves the handle to it
-            self._waiter = waiter
-        if waiter.reg is None:
-            return await waiter.in_thread(h, last, t)
-        timer = None if t is None else waiter.loop.call_later(t / 1e9, waiter.timeout)
+        timer = None
         try:
+            # Under the lock, so that a close() from another thread finds the
+            # registration complete.
+            with self._lock:
+                h = self._h
+                if h is None:
+                    raise _closed(self)
+                if self._waiter is not None or self._users:
+                    raise _busy(self)
+                waiter.reg = _waitset.register(h, last, waiter.event)
+                if waiter.reg is None:
+                    self._users += 1  # the thread fallback: a close() leaves the handle to it
+                    waiter.h = h
+                self._waiter = waiter
+            if waiter.reg is None:
+                return await waiter.in_thread(t)
+            if t is not None:
+                timer = waiter.loop.call_later(t / 1e9, waiter.timeout)
             return await waiter.future
-        except BaseException:  # cancelled, or the coroutine was closed
-            waiter.remove()
+        except BaseException:  # also cancelled, the coroutine closed, or a signal handler's
+            waiter.abandon()
             raise
         finally:
             if timer is not None:
@@ -524,17 +550,18 @@ class StateReader:
             )
         if rc == _native.E_NODATA:
             return None
-        raise error(rc, self._name)
+        raise _failed(self, rc)
 
     @property
     def closed(self) -> bool:
         return self._h is None
 
     def close(self) -> None:
-        """Closes the reader. Another thread may call it during ``wait`` or
-        ``writer_alive``; the handle then closes when that call returns.
-        During ``wait_async`` it takes the reader out of the waitset first,
-        which can block briefly."""
+        """Closes the reader. Another thread may call it at any time: a call
+        in progress returns its result or raises ``ValueError``. After a
+        ``wait`` or ``writer_alive`` in progress, the handle closes when that
+        call returns. During ``wait_async`` it takes the reader out of the
+        waitset first, which can block briefly."""
         with self._lock:
             h, self._h = self._h, None
             deferred = self._users != 0
@@ -544,7 +571,8 @@ class StateReader:
             if waiter is not None:
                 waiter.close()
             if not deferred:
-                self._close_fn(h)
+                p, h.value = h.value, None  # for a call that has h: see _native.py
+                self._close_fn(p)
 
     def __enter__(self) -> Self:
         if self._h is None:
@@ -573,7 +601,7 @@ class StateReader:
 class _AsyncWait:
     """A wait_async in progress: completes ``future`` once, on its loop."""
 
-    __slots__ = ("future", "last", "loop", "reader", "reg", "stopped")
+    __slots__ = ("future", "h", "last", "loop", "reader", "reg", "stopped")
 
     def __init__(self, reader: StateReader, loop: asyncio.AbstractEventLoop, last: int) -> None:
         self.reader = reader
@@ -581,7 +609,10 @@ class _AsyncWait:
         self.last = last
         self.future: asyncio.Future[bool] = loop.create_future()
         self.reg: _waitset.Registration | None = None
-        self.stopped = False  # the thread fallback: cancelled
+        # The thread fallback: the handle, until the thread takes it and with it
+        # the call that wait_async started; and whether the wait was abandoned.
+        self.h: Any = None
+        self.stopped = False
 
     def _post(self, result: bool | BaseException) -> None:
         with contextlib.suppress(RuntimeError):  # the loop is closed: nobody awaits it
@@ -602,6 +633,17 @@ class _AsyncWait:
             self._post(True)
         else:
             self._post(error(status, self.reader._name, errno=sys_errno))
+
+    def abandon(self) -> None:
+        """wait_async ends with an exception, wherever it came: gives the
+        reader back, or tells the thread that has it to."""
+        self.stopped = True
+        h, self.h = self.h, None
+        if h is not None:
+            self.reader._end_async(self)
+            self.reader._leave(h)
+        elif self.reg is not None:
+            self.remove()
 
     def remove(self) -> bool:
         """Takes the reader out of the set; True if no event will come."""
@@ -644,25 +686,23 @@ class _AsyncWait:
         if self.reg is not None and self.remove():
             self._post(_closed(self.reader))
 
-    async def in_thread(self, h: Any, last: int, timeout_ns: int | None) -> bool:
+    async def in_thread(self, timeout_ns: int | None) -> bool:
         """The fallback without waitsets: ``wait`` on a daemon thread, which
         later waits reuse."""
         r = self.reader
         deadline = None if timeout_ns is None else _clock_ns() + timeout_ns
 
         def work() -> bool:
+            h, self.h = self.h, None
+            if h is None:  # abandoned
+                return False
             try:
-                return r._wait(h, last, deadline, self)
+                return r._wait(h, self.last, deadline, self)
             finally:
                 r._end_async(self)
                 r._leave(h)
 
-        try:
-            _waitset.run_in_thread(work, self._post)
-        except BaseException:
-            r._end_async(self)
-            r._leave(h)
-            raise
+        _waitset.run_in_thread(work, self._post)
         # asyncio.wait neither cancels the future nor raises its exception.
         try:
             await asyncio.wait([self.future])
@@ -676,7 +716,4 @@ class _AsyncWait:
                     await asyncio.wait([self.future])
             # Retrieved and dropped, whatever it is: a close() makes it an error.
             self.future.exception()
-            raise
-        except BaseException:  # the coroutine was closed: the thread ends alone
-            self.stopped = True
             raise
