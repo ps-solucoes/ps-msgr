@@ -69,21 +69,22 @@ const (
 )
 
 // Reader reads a channel. It is not safe for concurrent use, except that
-// another goroutine may Close it during Wait, WriterAlive or a WaitChan.
+// another goroutine may Close it at any time.
 type Reader struct {
-	// nil once closed. Only Wait, WriterAlive and WaitChan may run
-	// concurrently with Close; they take the handle under mu, and the last
-	// of them to return after a Close closes it.
-	h       *C.psmsgr_state_reader
 	name    string
 	pending bool // an attach consumed by a result that failed: reported by the next
 	cleanup runtime.Cleanup
 
+	// mu keeps Close from freeing the handle under a call. The short calls
+	// hold it. Wait, WriterAlive and WaitChan only take the handle under it,
+	// and the last of them to return after a Close closes the handle.
 	mu     sync.Mutex
+	h      *C.psmsgr_state_reader // nil once closed
 	closed bool
 	active int // Wait, WriterAlive and WaitChan calls in progress
-	// A WaitChan owns the reader until it delivers its result. waiter is
-	// its registration in a waitset; nil for a thread per reader.
+	// A WaitChan owns the reader until it delivers its result: every call but
+	// Close fails with ErrState meanwhile. waiter is its registration in a
+	// waitset; nil for a thread per reader.
 	async  bool
 	waiter *asyncWait
 }
@@ -124,17 +125,16 @@ func closeReader(h *C.psmsgr_state_reader) { C.psmsgr_state_reader_close(h) }
 // the next dst (e.g. buf[:0]) reads without allocating. ok is false if
 // there is no value yet; dst is then returned unchanged.
 func (r *Reader) Read(dst []byte) (_ []byte, _ Info, ok bool, _ error) {
-	h := r.h
-	if h == nil {
-		return dst, Info{}, false, ErrClosed
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.usable("read"); err != nil {
+		return dst, Info{}, false, err
 	}
 	attached := false
 	for range readAttempts {
 		n := len(dst)
-		spare := dst[n:cap(dst)]
 		var ni C.psmsgr_state_info
-		rc, errno := C.psmsgr_state_read(h, unsafe.Pointer(unsafe.SliceData(spare)), cLen(len(spare)), &ni)
-		runtime.KeepAlive(r)
+		rc, errno := r.read(dst[n:cap(dst)], &ni)
 		switch rc {
 		case C.PSMSGR_OK:
 			attached = r.takeAttached(&ni) || attached
@@ -154,16 +154,30 @@ func (r *Reader) Read(dst []byte) (_ []byte, _ Info, ok bool, _ error) {
 	return dst, Info{}, false, &Error{Op: "read", Channel: r.name, Code: ErrBusy}
 }
 
+// read is psmsgr_state_read into buf, with mu held and the reader open.
+func (r *Reader) read(buf []byte, ni *C.psmsgr_state_info) (rc C.int, errno error) {
+	if len(buf) == 0 {
+		rc, errno = C.psmsgr_state_read(r.h, nil, 0, ni)
+	} else {
+		// Spelled &buf[0], cgo checks only buf for Go pointers; for any other
+		// expression, the whole variable that buf is a part of.
+		rc, errno = C.psmsgr_state_read(r.h, unsafe.Pointer(&buf[0]), cLen(len(buf)), ni)
+	}
+	runtime.KeepAlive(r)
+	return rc, errno
+}
+
 // Peek returns the generation, length and timestamp of the latest value
 // without copying it, and without syscalls while attached. ok is false if
 // there is no value yet.
 func (r *Reader) Peek() (_ Info, ok bool, _ error) {
-	h := r.h
-	if h == nil {
-		return Info{}, false, ErrClosed
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.usable("peek"); err != nil {
+		return Info{}, false, err
 	}
 	var ni C.psmsgr_state_info
-	rc, errno := C.psmsgr_state_peek(h, &ni)
+	rc, errno := C.psmsgr_state_peek(r.h, &ni)
 	runtime.KeepAlive(r)
 	switch rc {
 	case C.PSMSGR_OK:
@@ -263,12 +277,13 @@ func (r *Reader) WriterAlive() (bool, error) {
 // Describe returns the attached channel's constant properties; ok is false
 // if the reader is not attached (the channel doesn't exist yet).
 func (r *Reader) Describe() (_ ChannelDesc, ok bool, _ error) {
-	h := r.h
-	if h == nil {
-		return ChannelDesc{}, false, ErrClosed
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.usable("describe"); err != nil {
+		return ChannelDesc{}, false, err
 	}
 	var d C.psmsgr_state_desc
-	rc, errno := C.psmsgr_state_describe_sized(h, &d, C.uint32_t(unsafe.Sizeof(d)))
+	rc, errno := C.psmsgr_state_describe_sized(r.h, &d, C.uint32_t(unsafe.Sizeof(d)))
 	runtime.KeepAlive(r)
 	switch rc {
 	case C.PSMSGR_OK:
@@ -285,10 +300,13 @@ func (r *Reader) Describe() (_ ChannelDesc, ok bool, _ error) {
 }
 
 // Close closes the reader. It is idempotent and returns nil. Another
-// goroutine may call it during Wait or WriterAlive: Close returns at once,
-// and the native handle closes when that call returns. During a WaitChan,
-// Close first takes the reader out of the waitset, which can block for as
-// long as the waitset scans its readers, and the wait delivers ErrClosed.
+// goroutine may call it at any time; calls that start afterwards return
+// ErrClosed. During Read, ReadValue, Peek or Describe, Close waits for the
+// call, which returns its result. During Wait or WriterAlive, it returns at
+// once, and the native handle closes when that call returns. During a
+// WaitChan, it first takes the reader out of the waitset, which can block
+// for as long as the waitset scans its readers, and the wait delivers
+// ErrClosed.
 func (r *Reader) Close() error {
 	r.mu.Lock()
 	if r.closed {
@@ -309,16 +327,24 @@ func (r *Reader) Close() error {
 	return nil
 }
 
-// acquire takes the handle for a call that may run concurrently with Close.
+// usable reports why a call may not use the handle now, if so. mu is held.
+func (r *Reader) usable(op string) error {
+	if r.closed {
+		return ErrClosed
+	}
+	if r.async {
+		return &Error{Op: op, Channel: r.name, Code: ErrState, Msg: "a WaitChan is in progress"}
+	}
+	return nil
+}
+
+// acquire takes the handle for a call that Close must not wait for.
 // A WaitChan (async) owns it until releaseAsync; other calls fail meanwhile.
 func (r *Reader) acquire(op string, async bool) (*C.psmsgr_state_reader, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
-		return nil, ErrClosed
-	}
-	if r.async {
-		return nil, &Error{Op: op, Channel: r.name, Code: ErrState, Msg: "a WaitChan is in progress"}
+	if err := r.usable(op); err != nil {
+		return nil, err
 	}
 	r.active++
 	r.async = async

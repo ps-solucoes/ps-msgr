@@ -2,14 +2,11 @@
 
 package psmsgr
 
-// #cgo noescape psmsgr_state_read
-// #cgo nocallback psmsgr_state_read
 // #include <psmsgr/psmsgr.h>
 import "C"
 
 import (
 	"reflect"
-	"runtime"
 	"sync"
 	"unsafe"
 )
@@ -20,17 +17,11 @@ import (
 // match the readers' definition, e.g. the C struct. Otherwise it fails with
 // ErrInval.
 func PublishValue[T any](w *Writer, v *T) (uint32, error) {
-	if err := checkPlain[T]("publish", w.name); err != nil {
+	b, err := valueBytes("publish", w.name, v)
+	if err != nil {
 		return 0, err
 	}
-	size := unsafe.Sizeof(*v)
-	if uint64(size) > uint64(w.capacity) {
-		if w.h == nil {
-			return 0, ErrClosed
-		}
-		return 0, w.tooBig("publish", int(size))
-	}
-	return w.publish(unsafe.Pointer(v), C.uint32_t(size))
+	return w.Publish(b)
 }
 
 // ReadValue reads the latest value straight into *v, which must hold no
@@ -38,17 +29,18 @@ func PublishValue[T any](w *Writer, v *T) (uint32, error) {
 // fails with ErrMismatch if the value's length is not unsafe.Sizeof(*v);
 // *v may be overwritten then.
 func ReadValue[T any](r *Reader, v *T) (_ Info, ok bool, _ error) {
-	if err := checkPlain[T]("read", r.name); err != nil {
+	b, err := valueBytes("read", r.name, v)
+	if err != nil {
 		return Info{}, false, err
 	}
-	h := r.h
-	if h == nil {
-		return Info{}, false, ErrClosed
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.usable("read"); err != nil {
+		return Info{}, false, err
 	}
 	size := unsafe.Sizeof(*v)
 	var ni C.psmsgr_state_info
-	rc, errno := C.psmsgr_state_read(h, unsafe.Pointer(v), cLen(int(size)), &ni)
-	runtime.KeepAlive(r)
+	rc, errno := r.read(b, &ni)
 	switch {
 	case rc == C.PSMSGR_OK && uintptr(ni.length) == size:
 		return info(&ni, r.takeAttached(&ni)), true, nil
@@ -59,6 +51,17 @@ func ReadValue[T any](r *Reader, v *T) (_ Info, ok bool, _ error) {
 		return Info{}, false, r.mismatch("read", uint32(ni.length), size, reflect.TypeFor[T]().String())
 	}
 	return Info{}, false, newError("read", r.name, rc, errno)
+}
+
+// valueBytes returns the bytes of *v, which must hold no pointers.
+func valueBytes[T any](op, channel string, v *T) ([]byte, error) {
+	if err := checkPlain[T](op, channel); err != nil {
+		return nil, err
+	}
+	if v == nil {
+		return nil, &Error{Op: op, Channel: channel, Code: ErrInval, Msg: "nil value"}
+	}
+	return unsafe.Slice((*byte)(unsafe.Pointer(v)), unsafe.Sizeof(*v)), nil
 }
 
 // plainTypes caches checkPlain's verdict per type.

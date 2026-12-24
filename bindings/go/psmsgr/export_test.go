@@ -80,6 +80,13 @@ func DeliverBeforeWaiterStored() (restore func()) {
 	return func() { afterRegister.Store(nil) }
 }
 
+// HoldReader keeps r's calls, and the release of a WaitChan, waiting until
+// release.
+func HoldReader(r *Reader) (release func()) {
+	r.mu.Lock()
+	return r.mu.Unlock
+}
+
 // HasWaiter reports whether r holds a WaitChan registration.
 func HasWaiter(r *Reader) bool {
 	r.mu.Lock()
