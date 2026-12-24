@@ -19,7 +19,7 @@ classifiers = [
 ]
 
 [tool.setuptools.package-data]
-ps_msgr = ["py.typed"]
+ps_msgr = ["py.typed", "psmsgr-1.dll"]  # the DLL only in the Windows wheel (check.sh)
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

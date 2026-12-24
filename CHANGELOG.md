@@ -10,8 +10,9 @@ as described in [`spec/README.md`](spec/README.md).
 ### Added
 
 - `ps_msgr` (Python) on Windows 11 24H2 and later and Windows Server 2025,
-  x64, with `PSMSGR_LIBRARY` set to the path of `psmsgr-1.dll`. Each pending
-  `wait_async` uses a thread there.
+  x64. The release has a wheel for it, `ps_msgr-<version>-py3-none-win_amd64.whl`,
+  which carries `psmsgr-1.dll`; the `py3-none-any` wheel is still the one for
+  Linux. Each pending `wait_async` uses a thread there.
 - `psmsgr` (Go) on Windows 11 24H2 and later and Windows Server 2025, x64,
   with a MinGW compiler for the UCRT, against the release's
   `psmsgr-<version>-win-x64.zip`: linked to `psmsgr-1.dll`, or statically with

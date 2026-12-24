@@ -240,12 +240,19 @@ pytest and ruff settings. Tests use pytest and need the built C library
 `tests/interop_helper` from the same build directory; they are skipped only
 when `PSMSGR_LIBRARY` is unset.
 
-`bindings/python/check.sh [build-dir]` (default `build/release`) is what
+`bindings/python/check.sh [build-dir [zip]]` (default `build/release`) is what
 CI runs, in the build container: it builds the wheel, installs it into a
 scratch directory, runs pytest against that, and then `ruff check` and
 `ruff format --check`. Warnings fail the tests, including a
 `ResourceWarning` from a handle a test forgot to close. The same script is
 the Python check on Windows, in Git's `bash` (see *Windows*).
+
+Given the Windows release zip, `check.sh` also builds the `py3-none-win_amd64`
+wheel (`bdist_wheel --plat-name`), from the same sources plus the zip's
+`psmsgr-1.dll` and `LICENSE`, and checks that the DLL in the wheel is the zip's,
+byte for byte. On Linux the wheels stay in `<build-dir>/python/`; Windows
+installs and tests that one (see *Windows*). Without the zip there is only the
+`py3-none-any` wheel.
 
 `tests/interop_helper.c` is built with the C tests but is not a CTest test.
 `interop_helper layout` prints every size, offset and constant of the
@@ -529,7 +536,7 @@ works with any reader. `examples/check.sh [build-dir]` (default
 | AArch64 native runner (`ubuntu-24.04-arm`), `release` preset | Weakly ordered memory on real hardware: runs the torture test for 10 s per variant and prints its counters from CTest's `LastTest.log`, since CTest shows the output of passing tests only in verbose mode. x86 hides ordering bugs, and qemu-user on an x86 host keeps x86 ordering, so the armhf job cannot catch them. Uses the arm64 build of the same container image. Also runs `bindings/python/check.sh`, `bindings/csharp/check.sh`, `bindings/go/check.sh`, `interop/check.sh` and `examples/check.sh` (Native AOT for `linux-arm64`), the binding, interop and example tests on weakly ordered memory. |
 | armhf cross build + tests under `qemu-arm` | Target ABI (32-bit atomics, alignment, 64-bit `time_t`) plus the `libatomic` check. |
 | Go (x86-64) | `release` preset, and the `armhf-release` library (configure and build only), then `bindings/go/check.sh`: gofmt, go vet, the tests (dynamic, `-race`, static) and the tests for `linux/arm` under `qemu-arm`. |
-| Python (x86-64) | `release` preset, then `bindings/python/check.sh`: binding tests against the installed wheel, and ruff. |
+| Python (x86-64) | `release` preset, then `bindings/python/check.sh`: binding tests against the installed wheel, and ruff. It also runs the `mingw-x64` preset and gives the check its zip, with the command of the release workflow, and keeps both wheels as an artifact. |
 | C# (x86-64) | `release` preset, then `bindings/csharp/check.sh`: binding tests on .NET LTS, `dotnet format`, the Native AOT smoke below. It also runs the `mingw-x64` preset and gives the check its zip, with the command of the release workflow. Its `.nupkg` is not kept; the Windows job packs the one that is kept. |
 | Interop (x86-64) | `release` preset, then `interop/check.sh`: the cross-language suite with the C agent, the Python agent on the installed wheel and the C# agent published with Native AOT for linux-x64, then ruff and `dotnet format`. Then `examples/check.sh` (see *Examples*). |
 | C# Native AOT (in the C# job) | `dotnet publish` of `PsMsgr.AotSmoke` (`PublishAot=true`) with `TrimmerSingleWarn=false` (per-warning detail for library code) and IL2xxx/IL3xxx as errors (`TreatWarningsAsErrors`). Publish-time analysis only covers code the app reaches, so the smoke app MUST call every public API, including the generic helpers with a sample struct. Builds for linux-x64 and runs it, with each build of the library. |
@@ -542,9 +549,9 @@ works with any reader. `examples/check.sh [build-dir]` (default
 Pushing a `v<version>` tag runs `.github/workflows/release.yml` (it can
 also be run by hand for an existing tag). In the build container it runs
 the `release` and `armhf-release` workflow presets, `bindings/csharp/check.sh`
-and builds the Python wheel. It also runs the `mingw-x64` workflow preset,
-before the C# check, which gets its zip, so that the `.nupkg` carries
-`psmsgr-1.dll`. A
+and `bindings/python/check.sh`. It also runs the `mingw-x64` workflow preset,
+before these two checks, which get its zip, so that the `.nupkg` and the
+Windows wheel carry `psmsgr-1.dll`. A
 second job runs the `release` workflow
 preset on an AArch64 runner (`ubuntu-24.04-arm`) for the arm64 `.deb`
 packages, tests included. A third job, `.github/ci-passed.sh`, waits for the
@@ -554,7 +561,7 @@ if that run did: this is the release gate. If the run failed or was cancelled
 nothing is published, and the job's error says what to do. Once the other two
 have passed, the first job creates the GitHub release for the tag: its notes
 are the tag's section of `CHANGELOG.md`, and it carries the `.deb` packages for amd64, arm64 and armhf, the Windows zip,
-the `.nupkg` and the `.whl`. The Go
+the `.nupkg` and the two `.whl` files. The Go
 binding is released by its own `bindings/go/v<version>` tag, from which
 `go get` fetches it.
 
@@ -759,7 +766,11 @@ not build the library; it builds one test caller, the static-CRT one of the
   only: Ctrl+C as a console event, which a child process sends to a console
   of its own; loading from the package's directory; and, after every test,
   that no process still maps a channel file. Such a file can be removed, with
-  its directory, but not truncated.
+  its directory, but not truncated. Given the zip (in CI, the `mingw-x64` job's
+  artifact), the check then lets `pip` choose between the two wheels, without
+  an index, for an empty environment, exchanges a value there with
+  `PSMSGR_LIBRARY` unset, and runs the tests again on the DLL in that
+  environment, without the ones that need `interop_helper`.
 - **Go:** `bindings/go/check.sh`, by default on `build/win-release`, runs
   `go vet` and the tests with the preset's llvm-mingw as the C compiler:
   linked to `psmsgr-1.dll`, which is copied beside the test executable (also
@@ -787,4 +798,5 @@ not build the library; it builds one test caller, the static-CRT one of the
   commit's time (`SOURCE_DATE_EPOCH`, unless the environment sets it): in
   the past in every zone, where the packing time would be up to 12 hours
   ahead west of UTC and newer than a consumer's build outputs.
-  The `.nupkg` carries the same `psmsgr-1.dll` (bindings.md).
+  The `.nupkg` and the Windows wheel carry the same `psmsgr-1.dll`
+  (bindings.md).

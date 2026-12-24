@@ -55,8 +55,11 @@ The rules that apply to all of them (Go differs where its section says so):
 
 - Python ≥ 3.11. The target (trixie) ships 3.13; the lower floor only
   exists so that development hosts with an older Python still work. No
-  runtime dependencies. `ctypes`, so it is a pure-Python wheel, built with
-  setuptools.
+  runtime dependencies. `ctypes`, so there is nothing to compile. Two wheels,
+  built with setuptools from the same sources: `py3-none-any` has only Python
+  files and uses the installed library; `py3-none-win_amd64`, which `pip`
+  prefers on Windows x64, also carries the release's `psmsgr-1.dll` and the
+  license.
 - Every C function is declared with explicit `argtypes` and `restype`, and
   the four structs (with `psmsgr_waitset_event`) are mirrored as
   `ctypes.Structure`. Options are set up
@@ -65,8 +68,9 @@ The rules that apply to all of them (Go differs where its section says so):
   tests compare every size, offset and constant with a helper compiled from
   the C headers (`tests/interop_helper.c`).
 - Loading: `ctypes` opens `$PSMSGR_LIBRARY` if set, else `libpsmsgr.so.1`,
-  on Windows `psmsgr-1.dll` in the package's own directory, by its full path:
-  neither `PATH` nor the working directory is searched.
+  on Windows `psmsgr-1.dll` in the package's own directory, where the Windows
+  wheel puts it, by its full path: neither `PATH` nor the working directory is
+  searched.
   A missing library, a missing symbol or an incompatible version raises
   `ImportError` at import, naming the library and what is wrong.
 - `errno` comes from `ctypes.get_errno()` (`use_errno`), on Windows from
@@ -113,7 +117,9 @@ The rules that apply to all of them (Go differs where its section says so):
 - The one exception: another thread may `close()` a reader during `wait` or
   `writer_alive`, which release the GIL. `close()` returns at once and the
   reader counts as closed; the call in progress closes the native handle
-  when it returns, and `wait` raises `ValueError` before its next slice.
+  when it returns, and `wait` raises `ValueError` before its next slice. A
+  change or timeout in the slice during which the reader was closed may still
+  be the result.
   This is the way to stop a thread blocked in `wait(timeout=None)`. A
   per-reader lock and a count of those calls in progress implement it.
 - `wait_async` is `wait` for `asyncio` (it needs library 1.1), without a
