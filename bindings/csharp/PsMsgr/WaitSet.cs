@@ -73,9 +73,10 @@ internal sealed unsafe class WaitSet
         {
             h = reader.BeginAsyncWait(w, addRef: true);
         }
-        catch (ObjectDisposedException)
+        catch (InvalidOperationException)
         {
-            // Disposed by another thread since WaitAsync checked.
+            // Another thread disposed the reader (ObjectDisposedException), or is in a call on
+            // it, since WaitAsync checked.
             lock (Gate)
                 set._count--;
             throw;

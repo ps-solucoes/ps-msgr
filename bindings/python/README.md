@@ -105,7 +105,9 @@ that tells a stale writer from a dead one, and Ctrl-C.
   otherwise. Windows has no default.
 - Errors raise `PsMsgrError` (an `OSError`) or one of its subclasses; `code`
   is the library's result code.
-- Handles are not thread-safe: use one per thread. The exception: closing
+- Handles are not thread-safe: use one per thread. While one thread is in
+  `wait()`, other calls on that reader raise `RuntimeError`, also from a
+  signal handler. The exception: closing
   a reader from another thread stops its `wait()` with `ValueError` at the end
   of the current slice, after about 100 ms at most. A change or a timeout in
   that slice may still be the result.

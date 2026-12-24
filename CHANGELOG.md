@@ -18,8 +18,23 @@ as described in [`spec/README.md`](spec/README.md).
   `psmsgr-<version>-win-x64.zip`: linked to `psmsgr-1.dll`, or statically with
   `psmsgr_static`. Each pending `WaitChan` uses a thread there.
 
+### Changed
+
+- `psmsgr` (Go): `Wait` and `WaitChan` fail with `ErrInval` for a negative
+  timeout other than `NoTimeout`; before, any negative one waited
+  indefinitely.
+- `ps_msgr`, `PsMsgr` and `psmsgr` (Go): while one thread is in `wait` or
+  `writer_alive`, every other call on that reader except closing it fails with
+  `RuntimeError`, `InvalidOperationException` or `ErrState`, as it did during
+  an asynchronous wait. Before, both used the reader at once, which could end
+  the process with a SIGSEGV.
+- `ps_msgr`, `PsMsgr` and `psmsgr` (Go) on Windows: opening and `unlink`
+  without a channel directory say so, instead of "invalid argument".
+
 ### Fixed
 
+- `PsMsgr` on Linux: `PSMSGR_DIR` works when the program sets it itself, with
+  `Environment.SetEnvironmentVariable`.
 - `ps_msgr`: `StateInfo.age_ns` is 0, not negative, when the timestamp is
   ahead of the clock.
 - `ps_msgr`: without waitsets (Linux before 5.16), a cancelled `wait_async`

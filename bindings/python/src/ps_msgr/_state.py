@@ -17,7 +17,7 @@ from types import TracebackType
 from typing import Any, Final, Self, TypeVar, cast
 
 from . import _native, _waitset
-from ._errors import PayloadTooLargeError, error
+from ._errors import PayloadTooLargeError, PsMsgrError, error
 
 StrPath = str | os.PathLike[str]
 T = TypeVar("T")
@@ -117,7 +117,21 @@ def _failed(obj: StateReader | StateWriter, rc: int) -> Exception:
 
 
 def _busy(obj: object) -> RuntimeError:
-    return RuntimeError(f"{type(obj).__name__} is busy in a wait")
+    return RuntimeError(f"{type(obj).__name__} is busy in a wait or writer_alive")
+
+
+def _open_error(rc: int, name: str, directory: StrPath | None) -> PsMsgrError:
+    """The error of an open or an unlink. Windows has no default directory, and
+    the library's INVAL does not say that one is missing."""
+    message = None
+    if (
+        sys.platform == "win32"
+        and rc == _native.E_INVAL
+        and directory is None
+        and not os.environ.get("PSMSGR_DIR")
+    ):
+        message = "no channel directory (set PSMSGR_DIR or pass directory=)"
+    return error(rc, name, message)
 
 
 def _timeout_ns(timeout: float | None) -> int | None:
@@ -138,7 +152,7 @@ def unlink(name: str, *, directory: StrPath | None = None) -> bool:
         return True
     if rc == _native.E_NODATA:
         return False
-    raise error(rc, name)
+    raise _open_error(rc, name, directory)
 
 
 class StateWriter:
@@ -181,7 +195,7 @@ class StateWriter:
         try:
             rc = _native.state_writer_open(_encode_name(name), byref(opt), byref(h))
             if rc != _native.OK:
-                raise error(rc, name)
+                raise _open_error(rc, name, directory)
             self._capacity = int(_native.state_writer_capacity(h))
             self._gen = c_uint32()
             self._gen_ref = byref(self._gen)
@@ -267,7 +281,9 @@ class StateReader:
     """A reader of a channel. Opening always succeeds for a valid name: the
     reader attaches when the channel appears, and follows it when it is
     recreated. Like the C handle, not thread-safe, except that any thread may
-    call ``close()``. ``directory`` as for ``StateWriter``."""
+    call ``close()``. During a ``wait``, ``writer_alive`` or ``wait_async``,
+    every other call raises ``RuntimeError``. ``directory`` as for
+    ``StateWriter``."""
 
     __slots__ = (
         "_buf",
@@ -291,9 +307,9 @@ class StateReader:
         self._h: Any = None
         self._name = name
         self._lock = threading.Lock()
-        # Calls in progress that release the GIL (wait, writer_alive, the wait
-        # of wait_async's thread fallback): close() leaves the handle in
-        # _closing for the last of them to close.
+        # The call in progress that releases the GIL, if any (wait,
+        # writer_alive, the wait of wait_async's thread fallback): close()
+        # leaves the handle in _closing for it to close.
         self._users: set[object] = set()
         self._closing: Any = None
         # The wait_async in progress, if any: it owns the handle.
@@ -314,7 +330,7 @@ class StateReader:
         try:
             rc = _native.state_reader_open(_encode_name(name), _encode_dir(directory), byref(h))
             if rc != _native.OK:
-                raise error(rc, name)
+                raise _open_error(rc, name, directory)
             self._h = h
         except BaseException:  # a signal handler's can come once the reader is open
             self._close_fn(h)
@@ -324,20 +340,20 @@ class StateReader:
         h = self._h
         if h is None:
             raise _closed(self)
-        if self._waiter is not None:
+        if self._waiter is not None or self._users:
             raise _busy(self)
         return h
 
     def _call(self, f: Callable[..., T], *args: Any) -> T:
         """``f(handle, *args)`` as a call that a ``close()`` leaves the handle
-        to."""
+        to, and that has the reader for itself."""
         call = object()
         try:
             with self._lock:
                 h = self._h
                 if h is None:
                     raise _closed(self)
-                if self._waiter is not None:
+                if self._waiter is not None or self._users:
                     raise _busy(self)
                 self._users.add(call)
             result = f(h, *args)
@@ -459,7 +475,9 @@ class StateReader:
         resumes with the remaining time (PEP 475). A ``close()`` from
         another thread makes it raise ``ValueError`` at the end of the current
         slice of about 100 ms, unless a change or the timeout in that slice
-        ends it first."""
+        ends it first. Until it returns, ``close()`` is the only other call
+        allowed on the reader, also from a signal handler (others raise
+        ``RuntimeError``)."""
         last = _u32("last_generation", last_generation)
         t = _timeout_ns(timeout)
         deadline = None if t is None else _clock_ns() + t

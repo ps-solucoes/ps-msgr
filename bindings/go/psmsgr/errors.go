@@ -27,7 +27,7 @@ const (
 	ErrMismatch     Code = -10 // other geometry, or ReadValue's type has another size
 	ErrFormat       Code = -11 // not a channel file, or a corrupt one
 	ErrNotSup       Code = -12 // e.g. Wait on a channel without notification
-	ErrState        Code = -13 // e.g. Publish from inside PublishFunc, Read during a WaitChan
+	ErrState        Code = -13 // e.g. Publish from inside PublishFunc, Read during a Wait
 )
 
 // Error is the library's text for the code (psmsgr_strerror).

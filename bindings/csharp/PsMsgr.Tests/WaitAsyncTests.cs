@@ -209,6 +209,26 @@ public sealed class WaitAsyncTests : ChannelTest
         }
     }
 
+    // A Wait on another thread that starts after WaitAsync's check keeps the reader.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitStartsDuringWaitAsync(bool threadPerWait)
+    {
+        using var w = OpenWriter(8);
+        using var r = OpenReader();
+        uint gen = w.Publish(B("a"));
+        var waiting = Task.Run(() => r.Wait(gen, Long));
+        while (!r.IsOwned && !waiting.IsCompleted)
+            await Task.Delay(1);
+        Assert.Throws<InvalidOperationException>(
+            () => { _ = WaitSet.Start(r, gen, ulong.MaxValue, default, threadPerWait); });
+        Assert.True(r.IsOwned);
+        w.Publish(B("b"));
+        Assert.True(await waiting);
+        Assert.False(await r.WaitAsync(GenAfter(gen, 1), TimeSpan.FromMilliseconds(1), default, threadPerWait));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

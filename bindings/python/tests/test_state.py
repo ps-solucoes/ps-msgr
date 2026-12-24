@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import array
+import asyncio
 import ctypes
 import errno
 import gc
@@ -87,12 +88,26 @@ def test_directory_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.mark.skipif(not WINDOWS, reason="Linux has a default directory")
-def test_directory_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_directory_is_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def check(name: str, text: str) -> None:
+        for call in (
+            partial(StateReader, name),
+            partial(StateWriter, name, 8),
+            partial(unlink, name),
+        ):
+            with pytest.raises(PsMsgrError) as e:
+                call()
+            assert type(e.value) is PsMsgrError
+            assert e.value.code == ErrorCode.INVAL
+            assert str(e.value) == f"{text}: {name!r}"
+
+    missing = "no channel directory (set PSMSGR_DIR or pass directory=)"
     monkeypatch.delenv("PSMSGR_DIR", raising=False)
-    for call in (partial(StateReader, CHAN), partial(StateWriter, CHAN, 8), partial(unlink, CHAN)):
-        with pytest.raises(PsMsgrError) as e:
-            call()
-        assert e.value.code == ErrorCode.INVAL
+    check(CHAN, missing)
+    monkeypatch.setenv("PSMSGR_DIR", "")
+    check(CHAN, missing)
+    monkeypatch.setenv("PSMSGR_DIR", str(tmp_path))
+    check("bad name", "invalid argument")
 
 
 @pytest.mark.parametrize("parts", [["d\xedr \u65e5\u672c"], ["d" * 100] * 3], ids=["utf8", "long"])
@@ -522,6 +537,83 @@ def test_wait_not_supported_without_notify(tmp_path: Path) -> None:
         assert r.describe() == ChannelDesc(8, 2, 0, False)
 
 
+READER_CALLS: list[Callable[[StateReader], object]] = [
+    StateReader.read,
+    lambda r: r.read_into(bytearray(8)),
+    StateReader.peek,
+    StateReader.describe,
+    StateReader.writer_alive,
+    lambda r: r.wait(0, 0),
+    lambda r: asyncio.run(r.wait_async()),
+]
+
+
+def check_busy(r: StateReader) -> None:
+    for call in READER_CALLS:
+        with pytest.raises(RuntimeError, match="busy"):
+            call(r)
+
+
+def test_wait_has_the_reader(tmp_path: Path) -> None:
+    with (
+        ThreadPoolExecutor(1) as pool,  # ends last: closing the reader ends a wait left in it
+        StateWriter(CHAN, 8, directory=tmp_path) as w,
+        StateReader(CHAN, directory=tmp_path) as r,
+    ):
+
+        def wait(gen: int, timeout: float | None) -> bool:
+            result = r.wait(gen, timeout)
+            for call in READER_CALLS:  # free again, on the waiting thread
+                call(r)
+            return result
+
+        for _ in range(20):
+            waiting = pool.submit(wait, w.publish(b"a"), None)
+            while not r._users and not waiting.done():
+                time.sleep(0.001)
+            check_busy(r)
+            w.publish(b"b")
+            assert waiting.result(timeout=10) is True
+        for timeout in (0, 0.001):
+            assert pool.submit(wait, w.publish(b"a"), timeout).result(timeout=10) is False
+
+
+def test_reader_is_free_after_a_failed_wait(tmp_path: Path) -> None:
+    with (
+        StateWriter(CHAN, 8, notify=False, directory=tmp_path) as w,
+        StateReader(CHAN, directory=tmp_path) as r,
+    ):
+        w.publish(b"a")
+        with pytest.raises(PsMsgrError):
+            r.wait()
+        assert r.read().data == b"a"
+
+
+def test_writer_alive_has_the_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    called, go_on = threading.Event(), threading.Event()
+    writer_alive = _native.state_writer_alive
+
+    def held(h: object) -> int:
+        called.set()
+        go_on.wait(10)
+        rc: int = writer_alive(h)
+        return rc
+
+    with (
+        StateWriter(CHAN, 8, directory=tmp_path) as w,
+        StateReader(CHAN, directory=tmp_path) as r,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        w.publish(b"a")
+        monkeypatch.setattr(_native, "state_writer_alive", held)
+        alive = pool.submit(r.writer_alive)
+        assert called.wait(10)
+        check_busy(r)
+        go_on.set()
+        assert alive.result(timeout=10) is True
+        assert r.read().data == b"a"
+
+
 def test_close_stops_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     closed: list[object] = []
     close = StateReader._close_fn
@@ -730,6 +822,22 @@ def test_wait_resumes_after_signal_handler(tmp_path: Path) -> None:
             _no_alarm(old)
         assert time.perf_counter_ns() - t0 >= 300_000_000
         assert len(calls) >= 2
+
+
+@needs_sigalrm
+def test_signal_handler_cannot_use_the_waiting_reader(tmp_path: Path) -> None:
+    with (
+        StateWriter(CHAN, 8, directory=tmp_path) as w,
+        StateReader(CHAN, directory=tmp_path) as r,
+    ):
+        gen = w.publish(b"a")
+        old = _alarm(lambda signum, frame: r.read(), 0.02)
+        try:
+            with pytest.raises(RuntimeError, match="busy"):
+                r.wait(gen, 10)
+        finally:
+            _no_alarm(old)
+        assert r.read().data == b"a"
 
 
 def test_writer_alive(tmp_path: Path) -> None:

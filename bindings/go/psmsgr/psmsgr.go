@@ -13,6 +13,8 @@ import "C"
 import (
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -98,7 +100,7 @@ func Unlink(name, dir string) (bool, error) {
 	case C.PSMSGR_E_NODATA:
 		return false, nil
 	}
-	return false, newError(op, name, rc, errno)
+	return false, openError(op, name, dir, rc, errno)
 }
 
 // newError returns the error for a failed call; errno is the second result
@@ -108,6 +110,17 @@ func newError(op, channel string, rc C.int, errno error) *Error {
 	if e.Code == ErrSys {
 		c, _ := errno.(syscall.Errno)
 		e.Errno = goErrno(c)
+	}
+	return e
+}
+
+// openError is newError for a failed open or Unlink in dir. Windows has no
+// default directory, and the library's ErrInval does not say that one is
+// missing.
+func openError(op, channel, dir string, rc C.int, errno error) *Error {
+	e := newError(op, channel, rc, errno)
+	if runtime.GOOS == "windows" && e.Code == ErrInval && dir == "" && os.Getenv("PSMSGR_DIR") == "" {
+		e.Msg = "no channel directory (set PSMSGR_DIR or pass a directory)"
 	}
 	return e
 }

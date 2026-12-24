@@ -8,7 +8,9 @@ namespace PsMsgr;
 /// <summary>
 /// A reader of a channel. Opening always succeeds for a valid name: the reader attaches
 /// when the channel appears, and follows it when it is recreated. Like the C handle, not
-/// thread-safe, except that any thread may call <see cref="Dispose"/>.
+/// thread-safe, except that any thread may call <see cref="Dispose"/>. While one thread is in
+/// <see cref="Wait"/> or <see cref="IsWriterAlive"/>, or a <c>WaitAsync</c> is pending, any other
+/// call throws <see cref="InvalidOperationException"/>.
 /// </summary>
 public sealed unsafe class StateReader : IDisposable
 {
@@ -29,8 +31,10 @@ public sealed unsafe class StateReader : IDisposable
     // Set by Dispose. The handle alone can't tell: it stays open while a call holds a
     // reference, and doesn't report closed until released.
     private volatile bool _disposed;
-    // The WaitAsync in progress: until it ends, the reader belongs to it.
-    private AsyncWait? _asyncWait;
+    // What the reader belongs to until it ends: the AsyncWait in progress, or SyncCall for a
+    // Wait or an IsWriterAlive. Null: the caller's.
+    private object? _owner;
+    private static readonly object SyncCall = new();
 
     private static readonly Task<bool> Changed = Task.FromResult(true);
     private static readonly Task<bool> Unchanged = Task.FromResult(false);
@@ -55,7 +59,7 @@ public sealed unsafe class StateReader : IDisposable
             rc = Native.psmsgr_state_reader_open(pn, pd, &r);
         if (rc != Native.Ok)
         {
-            var e = PsMsgrException.FromResult(rc, name);
+            var e = PsMsgrException.FromResult(rc, name, Strings.NoDirectory(rc, directory));
             handle.Dispose();
             throw e;
         }
@@ -224,13 +228,21 @@ public sealed unsafe class StateReader : IDisposable
     /// indefinitely, <see cref="TimeSpan.Zero"/> polls once. The token, and whether another
     /// thread disposed the reader (<see cref="ObjectDisposedException"/>), are checked at
     /// least every 100 ms. Fails with <see cref="PsMsgrError.NotSup"/> on a channel
-    /// without notification.
+    /// without notification. Until it returns, any other call on the reader but
+    /// <see cref="Dispose"/> throws <see cref="InvalidOperationException"/>.
     /// </summary>
     public bool Wait(uint lastGeneration, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
         ulong deadline = Deadline(timeout);
-        Check();
-        return WaitUntil(lastGeneration, deadline, cancellationToken);
+        Claim(SyncCall);
+        try
+        {
+            return WaitUntil(lastGeneration, deadline, cancellationToken);
+        }
+        finally
+        {
+            Volatile.Write(ref _owner, null);
+        }
     }
 
     /// <summary>
@@ -340,15 +352,23 @@ public sealed unsafe class StateReader : IDisposable
     {
         get
         {
-            IntPtr h = AddRef();
+            Claim(SyncCall);
             int rc;
             try
             {
-                rc = Native.psmsgr_state_writer_alive(h);
+                IntPtr h = AddRefCore();
+                try
+                {
+                    rc = Native.psmsgr_state_writer_alive(h);
+                }
+                finally
+                {
+                    _handle.DangerousRelease();
+                }
             }
             finally
             {
-                _handle.DangerousRelease();
+                Volatile.Write(ref _owner, null);
             }
             if (rc >= 0)
                 return rc == 1;
@@ -388,7 +408,7 @@ public sealed unsafe class StateReader : IDisposable
         _disposed = true;
         // Pairs with the async wait's check of _disposed once registered.
         Interlocked.MemoryBarrier();
-        Volatile.Read(ref _asyncWait)?.Abort(AsyncWait.Outcome.Disposed);
+        (Volatile.Read(ref _owner) as AsyncWait)?.Abort(AsyncWait.Outcome.Disposed);
         _handle.Dispose();
         _buf = null;
     }
@@ -399,18 +419,27 @@ public sealed unsafe class StateReader : IDisposable
 
     internal bool IsDisposed => _disposed;
 
+    internal bool IsOwned => Volatile.Read(ref _owner) is not null;
+
     // The reader belongs to w until EndAsyncWait. addRef: w registers the native handle
     // with a waitset, so it must stay open until then.
     internal IntPtr BeginAsyncWait(AsyncWait w, bool addRef)
     {
-        IntPtr h = addRef ? AddRefCore() : IntPtr.Zero;
-        Volatile.Write(ref _asyncWait, w);
-        return h;
+        Claim(w);
+        try
+        {
+            return addRef ? AddRefCore() : IntPtr.Zero;
+        }
+        catch (ObjectDisposedException)
+        {
+            Volatile.Write(ref _owner, null);
+            throw;
+        }
     }
 
     internal void EndAsyncWait(bool release)
     {
-        Volatile.Write(ref _asyncWait, null);
+        Volatile.Write(ref _owner, null);
         if (release)
             _handle.DangerousRelease();
     }
@@ -443,9 +472,21 @@ public sealed unsafe class StateReader : IDisposable
     {
         if (_disposed)
             throw new ObjectDisposedException(nameof(StateReader));
-        if (_asyncWait is not null)
-            throw new InvalidOperationException("the reader is in a WaitAsync");
+        if (_owner is { } owner)
+            throw Owned(owner);
     }
+
+    // Check, and the reader belongs to owner until _owner is null again.
+    private void Claim(object owner)
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(StateReader));
+        if (Interlocked.CompareExchange(ref _owner, owner, null) is { } other)
+            throw Owned(other);
+    }
+
+    private static InvalidOperationException Owned(object owner) => new(
+        owner is AsyncWait ? "the reader is in a WaitAsync" : "the reader is in a Wait or an IsWriterAlive on another thread");
 
     // For every native call, since another thread may dispose the reader during it: the
     // native handle stays open until the matching DangerousRelease. Throws if disposed.

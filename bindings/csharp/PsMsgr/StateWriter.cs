@@ -51,7 +51,7 @@ public sealed unsafe class StateWriter : IDisposable
         }
         if (rc != Native.Ok)
         {
-            var e = PsMsgrException.FromResult(rc, name);
+            var e = PsMsgrException.FromResult(rc, name, Strings.NoDirectory(rc, options.Directory));
             handle.Dispose();
             throw e;
         }

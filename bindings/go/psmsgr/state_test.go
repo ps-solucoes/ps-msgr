@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -588,6 +590,115 @@ func TestWaitContext(t *testing.T) {
 	time.AfterFunc(150*time.Millisecond, func() { w.Publish([]byte("b")) })
 	if !must[bool](t)(r.Wait(ctx, gen, psmsgr.NoTimeout)) {
 		t.Fatal("Wait returned false")
+	}
+}
+
+// NoTimeout is the only negative timeout.
+func TestNegativeTimeouts(t *testing.T) {
+	c := newChannel(t)
+	r := c.reader()
+	// Ends a wait that takes one for NoTimeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, timeout := range []time.Duration{psmsgr.NoTimeout - 1, -time.Second, math.MinInt64} {
+		_, err := r.Wait(ctx, 0, timeout)
+		if e := wantCode(t, err, psmsgr.ErrInval); !strings.Contains(e.Error(), "negative timeout "+timeout.String()) {
+			t.Fatalf("message %q", e.Error())
+		}
+		wantCode(t, result(t, r.WaitChan(ctx, 0, timeout)).Err, psmsgr.ErrInval)
+	}
+	if must[bool](t)(r.Wait(ctx, 0, 0)) {
+		t.Fatal("Wait returned true")
+	}
+}
+
+// While a goroutine is in Wait, every other call but Close fails. However the
+// Wait ends, that goroutine's next call is not refused.
+func TestWaitOwnsReader(t *testing.T) {
+	c := newChannel(t)
+	w := c.writer(8, psmsgr.WriterOptions{})
+	r := c.reader()
+	gen := must[uint32](t)(w.Publish([]byte("a")))
+
+	// wait runs Wait and then every call on a goroutine; the channel gets
+	// Wait's error, or the call's that was refused.
+	wait := func(r *psmsgr.Reader, ctx context.Context, timeout time.Duration) <-chan error {
+		done := make(chan error, 1)
+		last := gen
+		go func() {
+			_, err := r.Wait(ctx, last, timeout)
+			for name, call := range readerCalls {
+				if e := call(r); errors.Is(e, psmsgr.ErrState) {
+					err = fmt.Errorf("%s after Wait: %w", name, e)
+				}
+			}
+			done <- err
+		}()
+		return done
+	}
+
+	for range 20 {
+		for want, end := range map[error]func(cancel func()){
+			nil:              func(func()) { gen = must[uint32](t)(w.Publish([]byte("b"))) },
+			context.Canceled: func(cancel func()) { cancel() },
+		} {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := wait(r, ctx, psmsgr.NoTimeout)
+			for psmsgr.Owner(r) != "Wait" && len(done) == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			for name, call := range readerCalls {
+				if e := wantCode(t, call(r), psmsgr.ErrState); !strings.HasSuffix(e.Error(), "a Wait is in progress") {
+					t.Fatalf("%s: message %q", name, e.Error())
+				}
+			}
+			end(cancel)
+			if err := <-done; !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+		}
+	}
+	for _, timeout := range []time.Duration{0, time.Millisecond} {
+		if err := <-wait(r, context.Background(), timeout); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	c.writer(8, psmsgr.WriterOptions{Recreate: true, NoNotify: true})
+	if err := <-wait(r, context.Background(), 0); !errors.Is(err, psmsgr.ErrNotSup) {
+		t.Fatal(err)
+	}
+}
+
+func TestWriterAliveOwnsReader(t *testing.T) {
+	c := newChannel(t)
+	r := c.reader()
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+				if _, err := r.WriterAlive(); err != nil {
+					done <- err
+					return
+				}
+			}
+		}
+	}()
+	var err error
+	for deadline := time.Now().Add(10 * time.Second); err == nil && time.Now().Before(deadline); {
+		_, _, err = r.Peek()
+	}
+	close(stop)
+	if e := wantCode(t, err, psmsgr.ErrState); !strings.HasSuffix(e.Error(), "a WriterAlive is in progress") {
+		t.Fatalf("message %q", e.Error())
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("WriterAlive: %v", err)
 	}
 }
 
