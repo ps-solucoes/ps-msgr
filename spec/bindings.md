@@ -150,7 +150,10 @@ The rules that apply to all of them (Go differs where its section says so):
   - Cancelling the task, also through `asyncio.timeout` or the end of
     `asyncio.run`, removes the reader from its set; an event that raced
     the cancellation is dropped. In the fallback, the `CancelledError`
-    comes once the thread has left `wait`, within 100 ms.
+    comes once the thread has left `wait`, within 100 ms, whatever that
+    `wait` ended with (a `close()` after the cancellation, for one).
+    To stop a `wait_async`, a program cancels its task, awaits it, then
+    closes the reader.
   - Until the wait ends the set owns the reader: every other call raises
     `RuntimeError`, except `close()`, from any thread. It removes the
     reader from the set, closes it, and the wait raises `ValueError`

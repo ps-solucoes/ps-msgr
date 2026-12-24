@@ -180,6 +180,30 @@ def test_cancel(mode: str, channel: tuple[StateWriter, StateReader]) -> None:
     run(main)
 
 
+def test_cancel_then_close(mode: str, tmp_path: Path) -> None:
+    # In the fallback the thread then ends with the reader closed: the
+    # cancellation is still the result, and nothing else is reported.
+    reported: list[dict[str, Any]] = []
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _, context: reported.append(context))
+        with StateWriter(CHAN, 8, directory=tmp_path) as w:
+            gen = w.publish(b"a")
+            r = StateReader(CHAN, directory=tmp_path)
+            task = asyncio.create_task(r.wait_async(gen))
+            await asyncio.sleep(0.02)
+            task.cancel()
+            r.close()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert task.cancelled()
+
+    run(main)
+    gc.collect()
+    assert reported == []
+
+
 def test_busy_while_waiting(mode: str, channel: tuple[StateWriter, StateReader]) -> None:
     w, r = channel
 

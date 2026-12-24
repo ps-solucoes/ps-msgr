@@ -663,16 +663,19 @@ class _AsyncWait:
             r._end_async(self)
             r._leave(h)
             raise
+        # asyncio.wait neither cancels the future nor raises its exception.
         try:
-            return await asyncio.shield(self.future)
+            await asyncio.wait([self.future])
+            return self.future.result()
         except asyncio.CancelledError:
             # The reader is the caller's again once the thread has left the
             # wait, within one slice (100 ms): wait for that, then cancel.
             self.stopped = True
             while not self.future.done():
                 with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(self.future)
-            self.future.exception()  # retrieved: the result no longer matters
+                    await asyncio.wait([self.future])
+            # Retrieved and dropped, whatever it is: a close() makes it an error.
+            self.future.exception()
             raise
         except BaseException:  # the coroutine was closed: the thread ends alone
             self.stopped = True

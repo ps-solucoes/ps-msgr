@@ -17,6 +17,9 @@ as described in [`spec/README.md`](spec/README.md).
 
 - `ps_msgr`: `StateInfo.age_ns` is 0, not negative, when the timestamp is
   ahead of the clock.
+- `ps_msgr`: without waitsets (Linux before 5.16), a cancelled `wait_async`
+  whose reader is closed right after raises `CancelledError`, not
+  `ValueError`.
 
 ## [1.2.0] - 2026-12-22
 
