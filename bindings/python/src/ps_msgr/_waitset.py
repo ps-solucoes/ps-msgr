@@ -265,12 +265,15 @@ def run_in_thread(work: Callable[[], T], done: Callable[[T | BaseException], Non
     global started
     with _idle_lock:
         t = _idle.pop() if _idle else None
-    if t is None:
-        t = _WaitThread()
-        threading.Thread(target=t.run, name="ps_msgr wait", daemon=True).start()
-        with _idle_lock:
-            started += 1
+    if t is not None:
+        t.work.put((work, done))
+        return
+    t = _WaitThread()
+    # First: a thread whose start a signal handler interrupts would wait for it forever.
     t.work.put((work, done))
+    threading.Thread(target=t.run, name="ps_msgr wait", daemon=True).start()
+    with _idle_lock:
+        started += 1
 
 
 def _after_fork_in_child() -> None:

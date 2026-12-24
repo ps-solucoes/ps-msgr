@@ -794,10 +794,8 @@ def test_interrupted_add_with_event(
 
 
 def test_interrupted_thread_start(
-    channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
+    mode: str, channel: tuple[StateWriter, StateReader], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if not _have_waitsets():
-        pytest.skip(NO_WAITSETS)
     w, r = channel
     threads: list[threading.Thread] = []
 
@@ -816,7 +814,7 @@ def test_interrupted_thread_start(
             with pytest.raises(KeyboardInterrupt):
                 await r.wait_async(gen, 10)
         threads[0].join(5)
-        assert not threads[0].is_alive()  # the set is closed: it must not wait on it
+        assert not threads[0].is_alive()  # its set is closed, or its wait abandoned
         task = asyncio.create_task(r.wait_async(gen, 10))
         await asyncio.sleep(0.05)
         w.publish(b"b")
