@@ -66,8 +66,9 @@ type WaitResult struct {
 // goroutine that the first wait starts and that ends after 10 s without
 // waits. Without waitsets (Windows, Linux < 5.16, qemu-user), each wait
 // runs on a goroutine of its own instead, which ctx and Close stop within
-// 100 ms, as they stop Wait. The goroutines don't keep the program from
-// exiting.
+// 100 ms, as they stop Wait; a change or timeout in the slice during which
+// ctx ended or the reader was closed may still be the result. The
+// goroutines don't keep the program from exiting.
 func (r *Reader) WaitChan(ctx context.Context, lastGeneration uint32, timeout time.Duration) <-chan WaitResult {
 	ch := make(chan WaitResult, 1)
 	h, err := r.acquire("wait", true)

@@ -686,7 +686,9 @@ var ErrClosed error
     of its own, a thread per reader. Then `ctx` and `Close` stop it
     within 100 ms, as they stop `Wait`, instead of at once, and the
     generation comes from a `peek` after the wait (0 if the value is gone
-    by then; an `Attached` it carries goes to the next result).
+    by then; an `Attached` it carries goes to the next result). A change or
+    timeout in the slice during which `ctx` ended or the reader was closed
+    may still be the result.
   - Until the result is delivered, the reader belongs to the wait, as the
     C API requires: `Wait`, `WriterAlive` and another `WaitChan` fail with
     `ErrState`, and the other calls must not be made. `Close` is allowed:
