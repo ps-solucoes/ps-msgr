@@ -7,9 +7,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +17,7 @@ import (
 )
 
 // bothWays runs f with waitsets and with a thread per reader, the fallback
-// without futex_waitv. Under qemu-user both are the fallback.
+// without them. On Windows and under qemu-user both are the fallback.
 func bothWays(t *testing.T, f func(t *testing.T)) {
 	t.Run("waitset", f)
 	t.Run("thread per reader", func(t *testing.T) {
@@ -158,7 +155,7 @@ func TestWaitChanTimeoutChecksOnceMore(t *testing.T) {
 	gen := must[uint32](t)(w.Publish([]byte("a")))
 	result(t, r.WaitChan(context.Background(), gen, time.Millisecond))
 	if !psmsgr.UsesWaitsets() {
-		t.Skip("no futex_waitv: a thread per reader")
+		t.Skip("no waitsets here: a thread per reader")
 	}
 	held, release := psmsgr.HoldWaitsets()
 	defer release()
@@ -313,7 +310,7 @@ func TestWaitChanDeliveredBeforeReturn(t *testing.T) {
 	defer psmsgr.DeliverBeforeWaiterStored()()
 	ch := r.WaitChan(context.Background(), 0, psmsgr.NoTimeout)
 	if !psmsgr.UsesWaitsets() {
-		t.Skip("no futex_waitv")
+		t.Skip("no waitsets here: a thread per reader")
 	}
 	if g := changed(t, ch); g != gen {
 		t.Fatalf("generation %d, want %d", g, gen)
@@ -521,7 +518,7 @@ func TestWaitChanIdleWaitsetCloses(t *testing.T) {
 	gen := must[uint32](t)(w.Publish([]byte("a")))
 	result(t, r.WaitChan(context.Background(), gen, time.Millisecond))
 	if !psmsgr.UsesWaitsets() {
-		t.Skip("no futex_waitv: a thread per reader")
+		t.Skip("no waitsets here: a thread per reader")
 	}
 	// This wakes the sets open, to start the shorter idle timeout.
 	defer psmsgr.SetWaitsetIdle(20 * time.Millisecond)()
@@ -575,11 +572,7 @@ func TestWaitChanIdleWaitsetCloses(t *testing.T) {
 
 // The event and the constant as cgo sees them are the C compiler's.
 func TestWaitsetLayout(t *testing.T) {
-	build := os.Getenv("PSMSGR_BUILD_DIR")
-	if build == "" {
-		t.Skip("PSMSGR_BUILD_DIR is not set, so there is no build tree with tests/interop_helper")
-	}
-	out := must[[]byte](t)(exec.Command(filepath.Join(build, "tests", "interop_helper"), "layout").Output())
+	out := must[[]byte](t)(interopHelper(t, "layout").Output())
 	got := map[string]uint64{}
 	lines := bufio.NewScanner(bytes.NewReader(out))
 	for lines.Scan() {

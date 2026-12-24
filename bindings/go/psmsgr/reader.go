@@ -32,15 +32,20 @@ import (
 type Info struct {
 	Generation  uint32 // change token, never 0
 	Length      uint32 // payload length in bytes
-	TimestampNs uint64 // CLOCK_MONOTONIC at publish (NowNs)
+	TimestampNs uint64 // the library's clock at publish (NowNs)
 	// Attached is set on the first result from a newly (re)attached channel
 	// file: the time to check ChannelDesc.PayloadType with Describe.
 	Attached bool
 }
 
-// Age is how long ago the value was published.
+// Age is how long ago the value was published: 0 if its timestamp is ahead
+// of the clock, which can happen on Windows.
 func (i Info) Age() time.Duration {
-	return time.Duration(int64(NowNs()) - int64(i.TimestampNs))
+	now := NowNs()
+	if now <= i.TimestampNs {
+		return 0
+	}
+	return time.Duration(now - i.TimestampNs)
 }
 
 // ChannelDesc holds the constant properties of an attached channel.
@@ -84,8 +89,9 @@ type Reader struct {
 }
 
 // OpenReader opens a reader of the channel name in dir ("": $PSMSGR_DIR,
-// else /dev/shm). It succeeds for any valid name: the reader attaches when
-// the channel appears, and follows it when it is recreated.
+// else /dev/shm, on Windows ErrInval). It succeeds for any valid name: the
+// reader attaches when the channel appears, and follows it when it is
+// recreated.
 func OpenReader(name, dir string) (*Reader, error) {
 	const op = "open reader"
 	if err := checkLoaded(); err != nil {

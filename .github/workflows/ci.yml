@@ -151,6 +151,18 @@ jobs:
           path: build/win-release/csharp/nupkg/*.nupkg
           if-no-files-found: error
 
+      # The minimum version, which is also the container's.
+      - uses: actions/setup-go@v7
+        if: matrix.preset == 'win-release'
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Go binding (go vet, go test - DLL, race, static)
+        if: matrix.preset == 'win-release'
+        shell: bash
+        run: bindings/go/check.sh
+
   format:
     name: format
     runs-on: ubuntu-24.04

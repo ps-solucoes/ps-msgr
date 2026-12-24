@@ -36,7 +36,7 @@ bindings/
     PsMsgr.AotSmoke/          Native AOT smoke test (CI only)
   go/
     go.mod                    module github.com/ps-solucoes/ps-msgr/bindings/go
-    check.sh                  gofmt, go vet, go test (also -race, static, linux/arm under qemu)
+    check.sh                  gofmt, go vet, go test (also -race, static, linux/arm under qemu); Windows
     psmsgr/                   cgo binding and its tests
 interop/                      cross-language tests: C, Python and C# writers × readers
   README.md                   the agent protocol and the scenarios
@@ -535,7 +535,7 @@ works with any reader. `examples/check.sh [build-dir]` (default
 | C# Native AOT (in the C# job) | `dotnet publish` of `PsMsgr.AotSmoke` (`PublishAot=true`) with `TrimmerSingleWarn=false` (per-warning detail for library code) and IL2xxx/IL3xxx as errors (`TreatWarningsAsErrors`). Publish-time analysis only covers code the app reaches, so the smoke app MUST call every public API, including the generic helpers with a sample struct. Builds for linux-x64 and runs it, with each build of the library. |
 | CPack | Build the `.deb` for armhf, amd64 and arm64 (in the AArch64 job), each kept as an artifact. |
 | Windows cross (x86-64) | `mingw-x64` workflow preset in the build container: build with `-Werror`, the PE ABI check, and the zip as an artifact. |
-| Windows (`windows-2025`) | `win-dev` and `win-release` workflow presets on the runner, with the torture test for 10 s per variant and its counters printed from `LastTest.log` as in the AArch64 job, then the C# check on Windows, and the Python check on the oldest supported Python and the newest. See *Windows*. |
+| Windows (`windows-2025`) | `win-dev` and `win-release` workflow presets on the runner, with the torture test for 10 s per variant and its counters printed from `LastTest.log` as in the AArch64 job, then, on Windows, the C# check, the Python check (the oldest supported Python and the newest) and the Go check (Go 1.24). See *Windows*. |
 
 ## Releases
 
@@ -602,7 +602,7 @@ not build the library; it builds one test caller, the static-CRT one of the
   - The `win-dev` and `win-release` presets run on a Windows host with the
     same llvm-mingw release (its Windows-hosted build), CMake, Ninja, Git
     for Windows (whose `bash` runs the check scripts), the .NET SDK
-    (LTS) and the MSVC build tools (Visual Studio's "Desktop development
+    (LTS), Go (on `PATH`) and the MSVC build tools (Visual Studio's "Desktop development
     with C++", found with `vswhere`; configuring the tests fails without
     them). They build cmocka from the same pinned release through CMake.
     `docker/run.sh` cannot run them: on a Linux machine only `mingw-x64`
@@ -613,7 +613,7 @@ not build the library; it builds one test caller, the static-CRT one of the
   |---|---|
   | `mingw-x64` | `RelWithDebInfo` cross build in the container, `-Werror`, PE ABI check, zip. |
   | `win-dev` | Debug build with ASan+UBSan on a Windows host; the unit and torture tests. |
-  | `win-release` | `RelWithDebInfo` on a Windows host; the unit and torture tests. The C# and Python checks run against it. |
+  | `win-release` | `RelWithDebInfo` on a Windows host; the unit and torture tests. The C#, Python and Go checks run against it. |
 
 - **Build outputs:** `psmsgr-1.dll`, its import libraries `libpsmsgr.dll.a`
   (mingw) and `psmsgr.lib` (MSVC, made from the module-definition file by
@@ -756,8 +756,18 @@ not build the library; it builds one test caller, the static-CRT one of the
   of its own; loading from the package's directory; and, after every test,
   that no process still maps a channel file. Such a file can be removed, with
   its directory, but not truncated.
-- **Not on Windows yet:** the Go binding, `interop/`, the check of
-  `examples/` and `psmsgr-bench`.
+- **Go:** `bindings/go/check.sh`, by default on `build/win-release`, runs
+  `go vet` and the tests with the preset's llvm-mingw as the C compiler:
+  linked to `psmsgr-1.dll`, which is copied beside the test executable (also
+  with `-race`), and linked statically, where the import table
+  (`llvm-readobj`) must not name it; and the benchmarks for 100 iterations.
+  `gofmt` checks the Windows files on Linux. The tests skip only what needs
+  waitsets (`WaitChan` runs on its fallback, bindings.md). Windows-only
+  tests cover the translation of every `errno` the library returns, failing
+  calls with `EACCES`, `ELOOP` and `EINVAL`, and the missing default
+  directory.
+- **Not on Windows yet:** `interop/`, the check of `examples/` and
+  `psmsgr-bench`.
 - **Release zip:** `psmsgr-<version>-win-x64.zip` holds
   `bin/psmsgr-1.dll`, `bin/psmsgr-dump.exe`, the libraries of *Build
   outputs* under `lib/`, `include/psmsgr/`, `lib/cmake/psmsgr/`,
