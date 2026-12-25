@@ -61,8 +61,10 @@ using (var w = StateWriter.Open("motor", new StateOptions(24) { PayloadType = Mo
 using (var r = StateReader.Open("motor"))
 {
     uint seen = 0;
-    while (r.Wait(seen, TimeSpan.FromMilliseconds(500))) // false after 0.5 s without a change
+    while (true)
     {
+        if (!r.Wait(seen, TimeSpan.FromMilliseconds(500)))
+            continue; // 0.5 s without a change
         if (!r.TryRead(out MotorStatus status, out StateInfo info)) // copies straight into the struct
             continue;
         if (info.Attached) // a new channel file: check its type, then read again
@@ -128,8 +130,9 @@ publishing for the BeagleBone Black.
 
 - **Never use the value of a result with `Attached` set.** It is the first one
   from a new channel file. Check `Describe()`'s `PayloadType`, discard the
-  value and read again, as above. `null` from `Describe()` means no data yet,
-  not a wrong type ([why](../../spec/state-channel.md#61-attach-lazy)).
+  value and read again, as above. The flag comes once: if `TryPeek` gets it,
+  check there. `null` from `Describe()` means no data yet, not a wrong type
+  ([why](../../spec/state-channel.md#61-attach-lazy)).
 - **A reader that only polls** (`TryRead`, `Read` or `TryPeek`, never a wait)
   reads `IsWriterAlive` now and then, in any case when the value ages
   (`info.Age`) or there is none. Otherwise it can stay for good on a channel
@@ -141,7 +144,8 @@ publishing for the BeagleBone Black.
   fine; only native code can get this wrong.
 - **To stop a wait, end it, then dispose the reader.** Cancel its token, then
   await the task or join the thread: `WaitAsync` and `Wait` end with
-  `OperationCanceledException`, unless the result came first.
+  `OperationCanceledException`, unless a change or the timeout still comes in
+  within 100 ms.
 - **Use one handle per thread.** While a thread is in `Wait` or `IsWriterAlive`,
   or a `WaitAsync` is pending, any other call on that reader but `Dispose`
   throws `InvalidOperationException`. This is not a lock: a read already in

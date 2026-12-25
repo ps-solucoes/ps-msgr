@@ -112,7 +112,9 @@ if err != nil {
 }
 defer w.Close()
 status := MotorStatus{Sequence: 1, SpeedRpm: 1500, CurrentA: 2.5, TemperatureC: 41}
-gen, err := psmsgr.PublishValue(w, &status)
+if _, err := psmsgr.PublishValue(w, &status); err != nil {
+	return err
+}
 
 // Reader: may start before the writer
 r, err := psmsgr.OpenReader("motor", "")
@@ -190,7 +192,7 @@ for {
           }
           // Read as above: only a value without Attached moves seen.
       case cmd := <-commands:
-          handle(cmd) // the wait goes on: r fails with ErrState here
+          handle(cmd) // the wait goes on: don't use r here
       }
   }
   ```
@@ -209,8 +211,9 @@ for {
 
 - **Never use the value of a result with `Attached` set.** It is the first one
   from a new channel file. Check `Describe`'s `PayloadType`, discard the value
-  and read again, as above. `ok == false` from `Describe` means no data yet,
-  not a wrong type ([why](../../spec/state-channel.md#61-attach-lazy)).
+  and read again, as above. The flag comes once: if `Peek` gets it, check
+  there. `ok == false` from `Describe` means no data yet, not a wrong type
+  ([why](../../spec/state-channel.md#61-attach-lazy)).
 - **A reader that only polls** (`Read`, `ReadValue` or `Peek`, never a wait)
   calls `WriterAlive` now and then, in any case when the value ages
   (`info.Age()`) or there is none. Otherwise it can stay for good on a channel
@@ -222,7 +225,8 @@ for {
   only C code can get this wrong.
 - **To stop a wait, end it, then close the reader.** Cancel its context, then
   receive from `WaitChan`'s channel, or let the goroutine in `Wait` return:
-  both give `ctx.Err()`, unless the result came first.
+  both give `ctx.Err()`, unless a change or the timeout still comes in within
+  100 ms.
 - **Use one handle per goroutine.** While a goroutine is in `Wait` or
   `WriterAlive`, or a `WaitChan` is pending, any other call on that reader but
   `Close` fails with `ErrState`. Other calls take turns, but only one of the

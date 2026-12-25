@@ -363,7 +363,7 @@ for (;;) {
     if (i.flags & PSMSGR_INFO_ATTACHED) {      /* a new file: check its type, read again */
         psmsgr_state_desc d;
         if (psmsgr_state_describe(r, &d) == PSMSGR_OK && d.payload_type != MOTOR_STATUS_V1)
-            break;                             /* not a motor_status */
+            break;                             /* not a motor_status: report it */
         continue;
     }
     if (rc == PSMSGR_OK && i.generation != seen) {
@@ -374,7 +374,7 @@ for (;;) {
     uint64_t now = psmsgr_now_ns();
     uint64_t age = now > i.timestamp_ns ? now - i.timestamp_ns : 0;
     /* Over 100 ms old, or no value: this also finds a file that replaced ours. */
-    if (age > 100000000u && psmsgr_state_writer_alive(r) != 1) { /* no writer */ }
+    if (age > 100000000u && psmsgr_state_writer_alive(r) == 0) { /* no writer */ }
     /* sleep, or: psmsgr_state_wait(r, seen, 500); */
 }
 ```
@@ -389,8 +389,8 @@ the same list for [Python](../bindings/python/README.md#correct-use),
 - **Never use the value of a result with `PSMSGR_INFO_ATTACHED`.** It is the
   first one from a new channel file. Check `payload_type` with
   `psmsgr_state_describe`, discard the value and read again, as above.
-  `NODATA` from `describe` means no data yet, not a wrong type. A `TOOSMALL`
-  result can carry the flag too
+  The flag comes once: if `peek` or a `TOOSMALL` result gets it, check there.
+  `NODATA` from `describe` means no data yet, not a wrong type
   ([why](state-channel.md#61-attach-lazy)).
 - **A reader that only polls** (`read` or `peek`, never `wait`) calls
   `psmsgr_state_writer_alive` now and then, in any case when its data ages or
@@ -402,9 +402,10 @@ the same list for [Python](../bindings/python/README.md#correct-use),
   first.
 - **To stop a wait, end it, then close the reader.** Wait with a timeout,
   check a flag in between, and join the thread. For a waitset: set the flag,
-  `psmsgr_waitset_wake`, join, then close.
+  `psmsgr_waitset_wake`, join, close the set, then its readers.
 - **Use one handle per thread.** Two threads in calls on one handle, a wait
-  included, can crash the process.
+  included, can crash the process. Only a waitset's `add`, `remove` and `wake`
+  may be called from any thread.
 - **Close a handle only when no other thread is in a call on it:** closing
   frees it at once. Only the bindings let any thread close at any time.
 - **Compare before you subtract** to get an age, as above: on Windows a

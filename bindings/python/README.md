@@ -68,7 +68,9 @@ with StateWriter("motor", ctypes.sizeof(MotorStatus), payload_type=MOTOR_STATUS_
 # Reader: may start before the writer
 with StateReader("motor") as r:
     status, seen = MotorStatus(), 0
-    while r.wait(seen, timeout=0.5):  # False after 0.5 s without a change
+    while True:
+        if not r.wait(seen, timeout=0.5):
+            continue  # 0.5 s without a change
         info = r.read_into(memoryview(status))  # copies straight into the struct
         if info is None:
             continue
@@ -111,8 +113,9 @@ that tells a stale writer from a dead one, and Ctrl-C.
 
 - **Never use the value of a result with `attached` set.** It is the first one
   from a new channel file. Check `describe().payload_type`, discard the value
-  and read again, as above. `None` from `describe()` means no data yet, not a
-  wrong type ([why](../../spec/state-channel.md#61-attach-lazy)).
+  and read again, as above. The flag comes once: if `peek()` gets it, check
+  there. `None` from `describe()` means no data yet, not a wrong type
+  ([why](../../spec/state-channel.md#61-attach-lazy)).
 - **A reader that only polls** (`read()`, `read_into()` or `peek()`, never a
   wait) calls `writer_alive()` now and then, in any case when the value ages
   (`info.age_ns`) or there is none. Otherwise it can stay for good on a channel
