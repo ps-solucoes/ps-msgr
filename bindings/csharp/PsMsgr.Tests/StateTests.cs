@@ -441,6 +441,120 @@ public sealed class StateTests : ChannelTest
         Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
+    private static readonly Action<StateReader>[] ReaderCalls =
+    [
+        r => r.Read(out _),
+        r => r.TryRead(new byte[8], out _),
+        r => r.TryRead(out byte _, out _),
+        r => r.TryPeek(out _),
+        r => r.Describe(),
+        r => _ = r.IsWriterAlive,
+        r => r.Wait(0, TimeSpan.Zero),
+        r => Assert.True(r.WaitAsync(0, TimeSpan.Zero).IsCompletedSuccessfully),
+    ];
+
+    // While a thread is in Wait, any other call but Dispose throws. However the Wait ends, that
+    // thread's next call does not.
+    [Fact]
+    public async Task WaitHasTheReader()
+    {
+        using var w = OpenWriter(8);
+        using var r = OpenReader();
+        for (int i = 0; i < 20; i++)
+        {
+            uint gen = w.Publish(B("a"));
+            using var cts = new CancellationTokenSource();
+            var waiting = Task.Run(() =>
+            {
+                try
+                {
+                    return r.Wait(gen, Timeout.InfiniteTimeSpan, cts.Token);
+                }
+                finally
+                {
+                    foreach (var call in ReaderCalls)
+                        call(r);
+                }
+            });
+            while (!r.IsOwned && !waiting.IsCompleted)
+                await Task.Delay(1);
+            foreach (var call in ReaderCalls)
+            {
+                var e = Assert.Throws<InvalidOperationException>(() => call(r));
+                Assert.Equal("the reader is in a Wait or an IsWriterAlive on another thread", e.Message);
+            }
+            if (i % 2 == 0)
+            {
+                w.Publish(B("b"));
+                Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
+            }
+            else
+            {
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(10)));
+            }
+        }
+    }
+
+    [Fact]
+    public void ReaderIsFreeAfterWait()
+    {
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        using (var w = OpenWriter(8))
+        using (var r = OpenReader())
+        {
+            uint gen = w.Publish(B("a"));
+            foreach (Action wait in new Action[]
+            {
+                () => Assert.True(r.Wait(0, TimeSpan.Zero)),
+                () => Assert.False(r.Wait(gen, TimeSpan.Zero)),
+                () => Assert.False(r.Wait(gen, TimeSpan.FromMilliseconds(1))),
+                () => Assert.Throws<ArgumentOutOfRangeException>(() => r.Wait(gen, TimeSpan.FromTicks(-1))),
+                () => Assert.Throws<OperationCanceledException>(() => r.Wait(gen, TimeSpan.Zero, canceled.Token)),
+                // Tasks that WaitAsync's first check completes.
+                () => Assert.True(r.WaitAsync(0, Timeout.InfiniteTimeSpan).IsCompletedSuccessfully),
+                () => Assert.True(r.WaitAsync(gen, TimeSpan.Zero).IsCompletedSuccessfully),
+                () => Assert.True(r.WaitAsync(gen, TimeSpan.Zero, canceled.Token).IsCanceled),
+            })
+            {
+                wait();
+                Assert.False(r.IsOwned);
+                Assert.Equal(B("a"), r.Read(out _));
+            }
+        }
+        using (var w = OpenWriter(8, recreate: true, notify: false))
+        using (var r = OpenReader())
+        {
+            w.Publish(B("a"));
+            Assert.Equal(PsMsgrError.NotSup, Assert.Throws<PsMsgrException>(() => r.Wait(0, TimeSpan.Zero)).Code);
+            Assert.Equal(B("a"), r.Read(out _));
+            Assert.True(r.WaitAsync(0, TimeSpan.Zero).IsFaulted);
+            Assert.Equal(B("a"), r.Read(out _));
+        }
+    }
+
+    [Fact]
+    public async Task IsWriterAliveHasTheReader()
+    {
+        using var r = OpenReader();
+        bool stop = false;
+        var calling = Task.Run(() =>
+        {
+            while (!Volatile.Read(ref stop))
+                Assert.False(r.IsWriterAlive);
+        });
+        var time = Stopwatch.StartNew();
+        // Not by calling the reader: between two IsWriterAlive that would share it.
+        while (!r.IsOwned && time.Elapsed < TimeSpan.FromSeconds(10))
+        {
+        }
+        Assert.True(time.Elapsed < TimeSpan.FromSeconds(10));
+        Volatile.Write(ref stop, true);
+        await calling;
+        Assert.False(r.IsOwned);
+    }
+
     [Fact]
     public async Task DisposeStopsWait()
     {
@@ -814,6 +928,70 @@ public sealed class StateTests : ChannelTest
         using var r = OpenReader();
         error = Assert.Throws<PsMsgrException>(() => r.TryPeek(out _));
         Assert.Equal((PsMsgrError.Sys, eloop), (error.Code, error.Errno));
+    }
+
+    // Set by the program itself, which on Linux the library's getenv does not see.
+    [Fact]
+    public void DirectoryFromEnvironment()
+    {
+        string? inherited = Environment.GetEnvironmentVariable("PSMSGR_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("PSMSGR_DIR", Dir);
+            using (var w = StateWriter.Open(Chan, new StateOptions(8)))
+            {
+                Assert.True(File.Exists(DataPath()));
+                w.Publish(B("a"));
+                using var r = StateReader.Open(Chan);
+                Assert.Equal(B("a"), r.Read(out _));
+            }
+            Assert.True(Channel.Unlink(Chan));
+            Assert.False(File.Exists(DataPath()));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PSMSGR_DIR", inherited);
+        }
+    }
+
+    [Fact]
+    public void UnusableDirectoryVariable()
+    {
+        Assert.Equal("/d\u00edr", Strings.Usable("/d\u00edr"));
+        Assert.Null(Strings.Usable(null));
+        Assert.Null(Strings.Usable(""));
+        Assert.Null(Strings.Usable(Encoding.UTF8.GetString([(byte)'/', 0xE9]))); // not UTF-8
+    }
+
+    [Fact]
+    public void DirectoryIsRequiredOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Skip("Linux has a default directory");
+        string? inherited = Environment.GetEnvironmentVariable("PSMSGR_DIR");
+        void Check(string? variable, string name, string message)
+        {
+            Environment.SetEnvironmentVariable("PSMSGR_DIR", variable);
+            foreach (Action call in new Action[]
+            {
+                () => StateWriter.Open(name, new StateOptions(8)),
+                () => StateReader.Open(name),
+                () => Channel.Unlink(name),
+            })
+            {
+                var e = Assert.Throws<PsMsgrException>(call);
+                Assert.Equal((PsMsgrError.Inval, $"{message}: '{name}'"), (e.Code, e.Message));
+            }
+        }
+        try
+        {
+            Check(null, Chan, "no channel directory (set PSMSGR_DIR or pass a directory)");
+            Check(Dir, "bad name", "invalid argument");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PSMSGR_DIR", inherited);
+        }
     }
 
     [Fact]

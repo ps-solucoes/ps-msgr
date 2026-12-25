@@ -164,7 +164,7 @@ for {
   `info.Age()` is the value's age on the library's clock (`NowNs()`).
 - No value yet is not an error: the reads return `ok == false`.
 - `Wait` takes a `context.Context`, and `psmsgr.NoTimeout` waits until a
-  change or the end of the context.
+  change or the end of the context. Any other negative timeout is `ErrInval`.
 - `WaitChan` is the same wait for a `select`: it returns at once, and its
   channel delivers one `WaitResult` (`Changed`, the `Generation` to wait
   from next, or `Err`). Until then the reader belongs to the wait, and
@@ -199,7 +199,8 @@ for {
   the system error for `ErrSys`, one of package `syscall`'s values on
   Windows too (`syscall.EACCES`). `errors.Is(err, psmsgr.ErrWriterExists)`
   and `errors.Is(err, fs.ErrNotExist)` work. `ErrBusy` is transient: retry.
-- Handles are not safe for concurrent use: use one per goroutine. The
+- Handles are not safe for concurrent use: use one per goroutine. While one
+  goroutine is in `Wait`, other calls on that reader fail with `ErrState`. The
   exception: another goroutine may `Close` one at any time. The call in
   progress ends normally, except that a `Wait` stops with `ErrClosed` within
   100 ms and a `PublishFunc` publishes nothing; later calls return

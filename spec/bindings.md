@@ -43,6 +43,20 @@ The rules that apply to all of them (Go differs where its section says so):
 - `wait` handles `PSMSGR_E_INTR` itself. It checks for cancellation
   (Python signals, C# `CancellationToken`, Go `context.Context`) and then
   retries with the remaining timeout.
+- While one thread is in `wait` or `writer_alive`, or an asynchronous wait is
+  pending, the reader belongs to that call: every other call on it, except
+  closing it, fails with `RuntimeError` / `InvalidOperationException` /
+  `ErrState` and doesn't reach the library. The reader is free again before
+  the call returns or raises, or the asynchronous result can be seen. This
+  catches a wait on one thread and calls on another. It is not a lock: Python
+  and C# don't see a read, `peek` or `describe` that is in progress when the
+  other thread's wait starts (Go does, it has a mutex). One handle per thread
+  stays the rule.
+- Windows has no default directory. When opening or `unlink` fails with
+  `PSMSGR_E_INVAL`, no directory was passed and `PSMSGR_DIR` is unset or
+  empty, the error keeps its code and type, and its text says that there is
+  no channel directory and how to give one. The binding looks for this cause
+  only after the call has failed.
 - Timestamps are `CLOCK_MONOTONIC` ns, and each binding exposes the library's
   `now_ns()`, so an age is always `now_ns() - info.timestamp_ns`, computed on
   the same clock, and 0 when `timestamp_ns` is ahead of `now_ns()` (which can
@@ -121,7 +135,7 @@ The rules that apply to all of them (Go differs where its section says so):
   change or timeout in the slice during which the reader was closed may still
   be the result.
   This is the way to stop a thread blocked in `wait(timeout=None)`. A
-  per-reader lock and the set of those calls in progress implement it.
+  per-reader lock and a record of the call in progress implement it.
 - Another thread may also `close()` a reader or a writer during or just
   before any other call: the call returns its result or raises `ValueError`.
   These calls need no lock, because they keep the GIL: `close()` sets the
@@ -130,6 +144,12 @@ The rules that apply to all of them (Go differs where its section says so):
   turns into that `ValueError` if the handle is closed. On a free-threaded
   Python this doesn't hold: there, no `publish`, `read`, `read_into`, `peek`
   or `describe` may run during a `close()` from another thread.
+- A signal handler must not use a reader that its own thread is waiting on,
+  in `wait` or `wait_async`. `read`, `read_into`, `peek` and `describe` raise
+  `RuntimeError` there. `close()`, `wait` and `writer_alive` can deadlock,
+  because the thread may hold the reader's lock at that moment. To stop the
+  wait, the handler raises, or sets a flag that the program checks between
+  waits with a timeout. The program closes the reader after the wait.
 - When a signal handler raises (`KeyboardInterrupt`, or `SystemExit` from a
   `SIGTERM` handler) during a constructor, the constructor closes the handle,
   and with it releases the writer lock. During `wait_async`, the reader leaves
@@ -317,10 +337,19 @@ Rules that keep it that way:
   `psmsgr_state_describe_sized(r, &desc, sizeof(desc))`.
   - The binding encodes strings to NUL-terminated UTF-8 itself, only in
     `Open` and `Unlink` (not the hot path).
+  - On Linux, `Environment.SetEnvironmentVariable` changes .NET's own copy of
+    the environment, not what the library's `getenv` reads. So when no
+    directory is given, the binding reads `PSMSGR_DIR` and passes it on. It
+    leaves the variable to the library when it is unset or empty, or not UTF-8
+    (.NET cannot represent that value). So a program that removes or empties a
+    `PSMSGR_DIR` it was started with still gets that directory. On Windows
+    there is one environment, and the library reads it.
   - Native handles live in `SafeHandle` subclasses. The P/Invoke signatures
     take the raw pointer (`DangerousGetHandle()`), and the wrapper checks for
     disposal first. Wrapper objects are not thread-safe, which matches the C
-    API contract, except for `Dispose`.
+    API contract, except for `Dispose`. One field holds what the reader
+    belongs to: `Wait` and `IsWriterAlive` claim it with a compare-exchange, a
+    pending `WaitAsync` keeps it. The other calls only read it.
   - Another thread may `Dispose` a reader or a writer at any time. Every
     native call holds a reference on the handle
     (`DangerousAddRef`/`DangerousRelease`), so the native handle, and with it
@@ -642,7 +671,7 @@ func (i Info) Age() time.Duration                                               
 type ChannelDesc struct { Capacity, SlotCount, PayloadType uint32; Notify bool }
 type WaitResult struct { Changed bool; Generation uint32; Err error }           // Wait's results
 
-const NoTimeout time.Duration = -1
+const NoTimeout time.Duration = -1                                              // any other negative timeout: ErrInval
 func NowNs() uint64
 func Unlink(name, dir string) (bool, error)                                     // false: absent
 
@@ -667,8 +696,9 @@ var ErrClosed error
   `Errno`'s for `ErrSys`, else `psmsgr_strerror(code)`. Calls on a closed
   handle return `ErrClosed`.
 - The binding's own checks return an `*Error` with code `ErrInval`: a NUL
-  character in a name or directory, a negative length from `PublishFunc`'s
-  `build`, a `PublishValue`/`ReadValue` type with pointers. A payload
+  character in a name or directory, a negative timeout other than
+  `NoTimeout`, a negative length from `PublishFunc`'s `build`, a
+  `PublishValue`/`ReadValue` type with pointers. A payload
   longer than the capacity is `ErrTooBig` before any call, so that a
   length beyond `uint32` cannot wrap.
 - Zero values are defaults: `WriterOptions{}`, `SlotCount` and `Mode` 0,
@@ -696,9 +726,9 @@ var ErrClosed error
   publishes nothing, closes the native handle (which releases the writer
   lock) and returns `ErrClosed`, or `build`'s error.
 - `Wait`: a timeout of 0 polls once, a positive one is rounded up to whole
-  milliseconds (so it never becomes a poll), and a negative one
-  (`NoTimeout`) waits indefinitely; any `time.Duration` works, since the
-  wait runs in slices of at most 100 ms. Before each slice it checks `ctx`
+  milliseconds (so it never becomes a poll), however long, since the wait
+  runs in slices of at most 100 ms. `NoTimeout` waits indefinitely; any other
+  negative timeout is `ErrInval`. Before each slice it checks `ctx`
   (returns `ctx.Err()`, or `context.DeadlineExceeded` at `ctx`'s deadline,
   which also bounds the slice) and whether the reader was closed
   (`ErrClosed`). `PSMSGR_E_INTR` is retried: Go installs its own handlers
@@ -749,9 +779,10 @@ var ErrClosed error
   - The short calls (`Read`, `ReadValue`, `Peek`, `Describe`, `Publish`,
     `PublishValue`) hold the handle's mutex, so `Close` waits for them, and
     they return their normal result.
-  - `Wait`, `WriterAlive` and `WaitChan` take the handle under the mutex and
-    count themselves; `Close` returns at once (after a `WaitChan`'s
-    `remove`), and the last of them to return closes the native handle.
+  - `Wait`, `WriterAlive` and `WaitChan` take the reader under the mutex, one
+    at a time, and every other call fails with `ErrState` until they end.
+    `Close` returns at once (after a `WaitChan`'s `remove`), and the call in
+    progress closes the native handle when it ends.
   - `PublishFunc` holds the mutex for `begin` and for `commit`, not while
     `build` runs, so `build` may call the writer: `Close` (above), and the
     publishes, which fail with `ErrState`.

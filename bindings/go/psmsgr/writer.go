@@ -97,7 +97,7 @@ func OpenWriter(name string, capacity uint32, opts *WriterOptions) (*Writer, err
 	var h *C.psmsgr_state_writer
 	rc, errno := C.psmsgr_state_writer_open(cname, &co, &h)
 	if rc != C.PSMSGR_OK {
-		return nil, newError(op, name, rc, errno)
+		return nil, openError(op, name, o.Dir, rc, errno)
 	}
 	w := &Writer{h: h, name: name, capacity: uint32(C.psmsgr_state_writer_capacity(h))}
 	w.cleanup = runtime.AddCleanup(w, closeWriter, h)

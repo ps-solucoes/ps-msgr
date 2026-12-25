@@ -4,6 +4,7 @@ package psmsgr_test
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"os"
 	"os/exec"
@@ -59,6 +60,18 @@ func (c *channel) reader() *psmsgr.Reader {
 	}
 	c.t.Cleanup(func() { r.Close() })
 	return r
+}
+
+// readerCalls are a Reader's calls but Close, which work on a channel with a
+// one-byte value.
+var readerCalls = map[string]func(r *psmsgr.Reader) error{
+	"Read":        func(r *psmsgr.Reader) error { _, _, _, err := r.Read(nil); return err },
+	"ReadValue":   func(r *psmsgr.Reader) error { _, _, err := psmsgr.ReadValue(r, new(byte)); return err },
+	"Peek":        func(r *psmsgr.Reader) error { _, _, err := r.Peek(); return err },
+	"Describe":    func(r *psmsgr.Reader) error { _, _, err := r.Describe(); return err },
+	"Wait":        func(r *psmsgr.Reader) error { _, err := r.Wait(context.Background(), 0, 0); return err },
+	"WriterAlive": func(r *psmsgr.Reader) error { _, err := r.WriterAlive(); return err },
+	"WaitChan":    func(r *psmsgr.Reader) error { return (<-r.WaitChan(context.Background(), 0, 0)).Err },
 }
 
 // genAfter is the generation n publishes after gen: a new channel starts at

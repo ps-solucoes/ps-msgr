@@ -121,8 +121,9 @@ publishing for the BeagleBone Black.
 - Errors throw `PsMsgrException` (an `IOException`); `Code` is the library's
   result code, `Errno` the system error for `PsMsgrError.Sys`. `Busy` is
   transient: retry.
-- Handles are `IDisposable` and not thread-safe: use one per thread. The
-  exception is `Dispose`, which another thread may call at any time: a call
+- Handles are `IDisposable` and not thread-safe: use one per thread. While one
+  thread is in `Wait`, other calls on that reader throw
+  `InvalidOperationException`. The exception is `Dispose`, which another thread may call at any time: a call
   in progress returns its result or throws `ObjectDisposedException` (a
   `Wait` within 100 ms). Only a `WriteScope.Buffer` must not be in use when
   its writer is disposed.

@@ -39,8 +39,9 @@
 // readers; on Windows each has a goroutine, and a blocked thread, of its
 // own.
 //
-// Like the C handles, a Writer or Reader is not safe for concurrent use,
-// with one exception: another goroutine may Close it at any time. A call in
+// Like the C handles, a Writer or Reader is not safe for concurrent use: while
+// one goroutine is in Wait, other calls on that Reader fail with [ErrState].
+// The exception: another goroutine may Close it at any time. A call in
 // progress is safe, and later ones return [ErrClosed]. A handle that is
 // garbage collected without Close is closed then.
 //

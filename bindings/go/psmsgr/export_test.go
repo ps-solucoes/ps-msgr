@@ -87,6 +87,13 @@ func HoldReader(r *Reader) (release func()) {
 	return r.mu.Unlock
 }
 
+// Owner is the call that has r, "" if none.
+func Owner(r *Reader) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.owner
+}
+
 // HasWaiter reports whether r holds a WaitChan registration.
 func HasWaiter(r *Reader) bool {
 	r.mu.Lock()

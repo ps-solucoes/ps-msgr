@@ -70,7 +70,12 @@ type WaitResult struct {
 // goroutines don't keep the program from exiting.
 func (r *Reader) WaitChan(ctx context.Context, lastGeneration uint32, timeout time.Duration) <-chan WaitResult {
 	ch := make(chan WaitResult, 1)
-	h, err := r.acquire("wait", true)
+	timeout, err := r.checkTimeout(timeout)
+	if err != nil {
+		ch <- WaitResult{Err: err}
+		return ch
+	}
+	h, err := r.acquire("wait", callWaitChan)
 	if err != nil {
 		ch <- WaitResult{Err: err}
 		return ch
@@ -80,7 +85,6 @@ func (r *Reader) WaitChan(ctx context.Context, lastGeneration uint32, timeout ti
 		w.finish(WaitResult{Err: err})
 		return ch
 	}
-	timeout = roundTimeout(timeout)
 	if timeout == 0 { // a poll needs no thread
 		w.finish(r.waitGeneration(ctx, h, lastGeneration, 0))
 		return ch
@@ -99,7 +103,7 @@ func (r *Reader) WaitChan(ctx context.Context, lastGeneration uint32, timeout ti
 		// Unless the set has delivered already: then the reader is free.
 		r.mu.Lock()
 		closed := r.closed
-		if !closed && r.async {
+		if !closed && r.owner == callWaitChan {
 			r.waiter = w
 		}
 		r.mu.Unlock()
@@ -152,7 +156,7 @@ func (w *asyncWait) finish(res WaitResult) {
 	if w.stopCtx != nil {
 		w.stopCtx()
 	}
-	w.r.releaseAsync(w.h)
+	w.r.release(w.h)
 	w.ch <- res
 }
 

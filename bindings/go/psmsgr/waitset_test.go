@@ -251,20 +251,11 @@ func TestWaitChanSelect(t *testing.T) {
 // The wait owns the reader: every call but Close fails with ErrState until
 // the result is delivered, and works from then on.
 func TestWaitChanOwnsReader(t *testing.T) {
-	calls := map[string]func(r *psmsgr.Reader) error{
-		"Read":        func(r *psmsgr.Reader) error { _, _, _, err := r.Read(nil); return err },
-		"ReadValue":   func(r *psmsgr.Reader) error { _, _, err := psmsgr.ReadValue(r, new(byte)); return err },
-		"Peek":        func(r *psmsgr.Reader) error { _, _, err := r.Peek(); return err },
-		"Describe":    func(r *psmsgr.Reader) error { _, _, err := r.Describe(); return err },
-		"Wait":        func(r *psmsgr.Reader) error { _, err := r.Wait(context.Background(), 0, 0); return err },
-		"WriterAlive": func(r *psmsgr.Reader) error { _, err := r.WriterAlive(); return err },
-		"WaitChan":    func(r *psmsgr.Reader) error { return (<-r.WaitChan(context.Background(), 0, 0)).Err },
-	}
 	bothWays(t, func(t *testing.T) {
 		c := newChannel(t)
 		w := c.writer(8, psmsgr.WriterOptions{SlotCount: 2})
 		gen := must[uint32](t)(w.Publish([]byte("a")))
-		for name, call := range calls {
+		for name, call := range readerCalls {
 			r := c.reader()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

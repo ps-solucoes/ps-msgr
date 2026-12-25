@@ -56,7 +56,8 @@ type ChannelDesc struct {
 	Notify      bool // false: created with NoNotify, Wait fails with ErrNotSup
 }
 
-// NoTimeout makes [Reader.Wait] wait until a change or the context ends.
+// NoTimeout makes [Reader.Wait] wait until a change or the context ends. Any
+// other negative timeout is an error.
 const NoTimeout time.Duration = -1
 
 const (
@@ -69,7 +70,8 @@ const (
 )
 
 // Reader reads a channel. It is not safe for concurrent use, except that
-// another goroutine may Close it at any time.
+// another goroutine may Close it at any time. While one goroutine is in Wait or
+// WriterAlive, or a WaitChan is pending, every other call fails with ErrState.
 type Reader struct {
 	name    string
 	pending bool // an attach consumed by a result that failed: reported by the next
@@ -77,17 +79,24 @@ type Reader struct {
 
 	// mu keeps Close from freeing the handle under a call. The short calls
 	// hold it. Wait, WriterAlive and WaitChan only take the handle under it,
-	// and the last of them to return after a Close closes the handle.
+	// and close it when they end if Close came meanwhile.
 	mu     sync.Mutex
 	h      *C.psmsgr_state_reader // nil once closed
 	closed bool
-	active int // Wait, WriterAlive and WaitChan calls in progress
-	// A WaitChan owns the reader until it delivers its result: every call but
-	// Close fails with ErrState meanwhile. waiter is its registration in a
-	// waitset; nil for a thread per reader.
-	async  bool
+	// The call that has the reader, callWait and so on, or "": every call but
+	// Close fails with ErrState meanwhile. A WaitChan has it until it delivers
+	// its result. waiter is its registration in a waitset; nil for a thread
+	// per reader.
+	owner  string
 	waiter *asyncWait
 }
+
+// The values of Reader.owner.
+const (
+	callWait        = "Wait"
+	callWriterAlive = "WriterAlive"
+	callWaitChan    = "WaitChan"
+)
 
 // OpenReader opens a reader of the channel name in dir ("": $PSMSGR_DIR,
 // else /dev/shm, on Windows ErrInval). It succeeds for any valid name: the
@@ -111,7 +120,7 @@ func OpenReader(name, dir string) (*Reader, error) {
 	var h *C.psmsgr_state_reader
 	rc, errno := C.psmsgr_state_reader_open(cname, cdir, &h)
 	if rc != C.PSMSGR_OK {
-		return nil, newError(op, name, rc, errno)
+		return nil, openError(op, name, dir, rc, errno)
 	}
 	r := &Reader{h: h, name: name}
 	r.cleanup = runtime.AddCleanup(r, closeReader, h)
@@ -191,30 +200,40 @@ func (r *Reader) Peek() (_ Info, ok bool, _ error) {
 // Wait blocks until the channel's generation differs from lastGeneration
 // (0: until there is any value), and returns true then. It returns false
 // when timeout passes: a timeout of 0 checks once, a positive one is
-// rounded up to whole milliseconds, and [NoTimeout] (any negative value)
-// waits indefinitely. It returns ctx.Err() once ctx ends, and ErrClosed
-// once another goroutine closes the reader; it checks both at least every
-// 100 ms. It fails with ErrNotSup on a channel created with NoNotify, and
-// with ErrState while a [Reader.WaitChan] owns the reader.
+// rounded up to whole milliseconds, and [NoTimeout] waits indefinitely; any
+// other negative one fails with ErrInval. It returns ctx.Err() once ctx ends,
+// and ErrClosed once another goroutine closes the reader; it checks both at
+// least every 100 ms. It fails with ErrNotSup on a channel created with
+// NoNotify, and with ErrState while another goroutine is in Wait or
+// WriterAlive or a [Reader.WaitChan] is pending.
 func (r *Reader) Wait(ctx context.Context, lastGeneration uint32, timeout time.Duration) (bool, error) {
-	h, err := r.acquire("wait", false)
+	timeout, err := r.checkTimeout(timeout)
+	if err != nil {
+		return false, err
+	}
+	h, err := r.acquire("wait", callWait)
 	if err != nil {
 		return false, err
 	}
 	defer r.release(h)
-	return r.wait(ctx, h, lastGeneration, roundTimeout(timeout))
+	return r.wait(ctx, h, lastGeneration, timeout)
 }
 
-// roundTimeout rounds a positive timeout up to whole milliseconds, so that
-// it never becomes a poll.
-func roundTimeout(timeout time.Duration) time.Duration {
+// checkTimeout refuses a negative timeout other than NoTimeout, and rounds a
+// positive one up to whole milliseconds, so that it never becomes a poll.
+func (r *Reader) checkTimeout(timeout time.Duration) (time.Duration, error) {
+	if timeout < 0 && timeout != NoTimeout {
+		return 0, &Error{Op: "wait", Channel: r.name, Code: ErrInval,
+			Msg: "negative timeout " + timeout.String() + " (NoTimeout waits indefinitely)"}
+	}
 	if timeout > 0 && timeout <= math.MaxInt64-time.Millisecond {
 		timeout = (timeout + time.Millisecond - 1).Truncate(time.Millisecond)
 	}
-	return timeout
+	return timeout, nil
 }
 
-// wait is Wait on h, which the caller has acquired, with a rounded timeout.
+// wait is Wait on h, which the caller has acquired, with a timeout from
+// checkTimeout.
 func (r *Reader) wait(ctx context.Context, h *C.psmsgr_state_reader, lastGeneration uint32,
 	timeout time.Duration) (bool, error) {
 	start := time.Now()
@@ -262,7 +281,7 @@ func (r *Reader) wait(ctx context.Context, h *C.psmsgr_state_reader, lastGenerat
 // WriterAlive reports whether a writer holds the channel now. It makes
 // syscalls, and reattaches if the channel file was replaced.
 func (r *Reader) WriterAlive() (bool, error) {
-	h, err := r.acquire("writer alive", false)
+	h, err := r.acquire("writer alive", callWriterAlive)
 	if err != nil {
 		return false, err
 	}
@@ -315,7 +334,7 @@ func (r *Reader) Close() error {
 	}
 	r.closed = true
 	r.cleanup.Stop()
-	if r.active == 0 {
+	if r.owner == "" {
 		C.psmsgr_state_reader_close(r.h)
 	}
 	r.h = nil
@@ -332,44 +351,32 @@ func (r *Reader) usable(op string) error {
 	if r.closed {
 		return ErrClosed
 	}
-	if r.async {
-		return &Error{Op: op, Channel: r.name, Code: ErrState, Msg: "a WaitChan is in progress"}
+	if r.owner != "" {
+		return &Error{Op: op, Channel: r.name, Code: ErrState, Msg: "a " + r.owner + " is in progress"}
 	}
 	return nil
 }
 
-// acquire takes the handle for a call that Close must not wait for.
-// A WaitChan (async) owns it until releaseAsync; other calls fail meanwhile.
-func (r *Reader) acquire(op string, async bool) (*C.psmsgr_state_reader, error) {
+// acquire takes the reader for a call that Close must not wait for, until
+// release; other calls fail meanwhile.
+func (r *Reader) acquire(op, owner string) (*C.psmsgr_state_reader, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.usable(op); err != nil {
 		return nil, err
 	}
-	r.active++
-	r.async = async
+	r.owner = owner
 	return r.h, nil
 }
 
-// release ends such a call; the last one to end after a Close closes h.
+// release ends such a call: the reader is the caller's again. After a Close,
+// it closes h.
 func (r *Reader) release(h *C.psmsgr_state_reader) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.releaseLocked(h)
-}
-
-// releaseAsync ends a WaitChan: the reader is the caller's again.
-func (r *Reader) releaseAsync(h *C.psmsgr_state_reader) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.async = false
+	r.owner = ""
 	r.waiter = nil
-	r.releaseLocked(h)
-}
-
-func (r *Reader) releaseLocked(h *C.psmsgr_state_reader) {
-	r.active--
-	if r.closed && r.active == 0 {
+	if r.closed {
 		C.psmsgr_state_reader_close(h)
 	}
 }

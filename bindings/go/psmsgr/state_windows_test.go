@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -96,15 +97,29 @@ func TestSystemErrorsWindows(t *testing.T) {
 	check(err, syscall.EINVAL, `psmsgr: open writer "chan": invalid argument`)
 }
 
-// Windows has no default directory.
+// Windows has no default directory, and the error says so. Any other ErrInval
+// keeps the library's text.
 func TestDirectoryIsRequired(t *testing.T) {
-	t.Setenv("PSMSGR_DIR", "")
-	_, err := psmsgr.OpenWriter(chanName, 8, nil)
-	wantCode(t, err, psmsgr.ErrInval)
-	_, err = psmsgr.OpenReader(chanName, "")
-	wantCode(t, err, psmsgr.ErrInval)
-	_, err = psmsgr.Unlink(chanName, "")
-	wantCode(t, err, psmsgr.ErrInval)
-	_, err = psmsgr.OpenReader(chanName, "invalid UTF-8 \xff")
-	wantCode(t, err, psmsgr.ErrInval)
+	calls := map[string]func(name, dir string) error{
+		"open writer": func(name, dir string) error {
+			_, err := psmsgr.OpenWriter(name, 8, &psmsgr.WriterOptions{Dir: dir})
+			return err
+		},
+		"open reader": func(name, dir string) error { _, err := psmsgr.OpenReader(name, dir); return err },
+		"unlink":      func(name, dir string) error { _, err := psmsgr.Unlink(name, dir); return err },
+	}
+	check := func(op, name, dir, text string) {
+		t.Helper()
+		e := wantCode(t, calls[op](name, dir), psmsgr.ErrInval)
+		if want := "psmsgr: " + op + " " + strconv.Quote(name) + ": " + text; e.Error() != want {
+			t.Errorf("message %q, want %q", e.Error(), want)
+		}
+	}
+	for op := range calls {
+		t.Setenv("PSMSGR_DIR", "")
+		check(op, chanName, "", "no channel directory (set PSMSGR_DIR or pass a directory)")
+		check(op, chanName, "invalid UTF-8 \xff", "invalid argument")
+		t.Setenv("PSMSGR_DIR", t.TempDir())
+		check(op, "bad name", "", "invalid argument")
+	}
 }

@@ -88,7 +88,7 @@ public static class Channel
             return true;
         if (rc == (int)PsMsgrError.NoData)
             return false;
-        throw PsMsgrException.FromResult(rc, name);
+        throw PsMsgrException.FromResult(rc, name, Strings.NoDirectory(rc, directory));
     }
 }
 
@@ -103,12 +103,45 @@ internal static class Strings
         return Native.Utf8z(name);
     }
 
+    private const string DirectoryVariable = "PSMSGR_DIR";
+
     public static byte[]? Directory(string? directory)
     {
+        directory ??= FromEnvironment();
         if (directory is null)
             return null;
         if (directory.IndexOf('\0') >= 0)
             throw new ArgumentException("embedded null character in directory", nameof(directory));
         return Native.Utf8z(directory);
+    }
+
+    // The library's getenv does not see what Environment.SetEnvironmentVariable set, so the
+    // binding passes the variable on. Null leaves it to the library.
+    private static string? FromEnvironment()
+    {
+#if NET
+        if (OperatingSystem.IsWindows())
+            return null; // one environment, which the library reads itself
+#endif
+        return Usable(Environment.GetEnvironmentVariable(DirectoryVariable));
+    }
+
+    /// <summary>The variable's value, or null if it is empty, or not UTF-8: .NET then has
+    /// U+FFFD in it, and only the library reads the bytes.</summary>
+    internal static string? Usable(string? value) =>
+        string.IsNullOrEmpty(value) || value!.IndexOf('\uFFFD') >= 0 ? null : value;
+
+    /// <summary>The text for a failed open or unlink without a directory, else null. Windows has
+    /// no default, and the library's <c>Inval</c> does not say that one is missing.</summary>
+    internal static string? NoDirectory(int rc, string? directory)
+    {
+#if NET
+        if (rc == (int)PsMsgrError.Inval && directory is null && OperatingSystem.IsWindows()
+            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(DirectoryVariable)))
+        {
+            return $"no channel directory (set {DirectoryVariable} or pass a directory)";
+        }
+#endif
+        return null;
     }
 }
