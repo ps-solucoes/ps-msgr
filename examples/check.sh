@@ -143,6 +143,31 @@ done
 "$writer_py" --dir "$d" --count 1 >"$d/writer.out"
 timeout 5 "$reader_cs" --dir "$d" --count 1 >"$d/cs.out"
 cmp -s "$d/writer.out" "$d/cs.out" || fail "recreated channel: wrong value"
+
+# So is one that is recreated with another payload type while the readers run.
+for r in c py cs; do
+    eval "reader=\$reader_$r"
+    timeout 20 "$reader" --dir "$d" >"$d/$r-running.out" 2>"$d/$r-running.err" &
+    eval "pid_$r=$!"
+done
+for r in c py cs; do
+    i=0
+    until grep -q '^seq=1 ' "$d/$r-running.out"; do
+        i=$((i + 1))
+        [ $i -le 200 ] || fail "$r reader: no value"
+        sleep 0.05
+    done
+done
+"$build/tests/interop_helper" write "$d" motor --recreate --payload-type 0x00020001 2 >/dev/null
+for r in c py cs; do
+    eval "pid=\$pid_$r"
+    rc=0
+    wait "$pid" || rc=$?
+    [ $rc -eq 1 ] || fail "$r reader: exit status $rc"
+    grep -q 'motor: payload type 0x00020001, expected 0x00010001 (MOTOR_STATUS_V1)$' "$d/$r-running.err" \
+        || fail "$r reader: no payload type error"
+    [ "$(grep -c '^seq=' "$d/$r-running.out")" -eq 1 ] || fail "$r reader: used a value of another type"
+done
 echo "payload type mismatch: ok"
 
 ruff check --config "$repo/bindings/python/pyproject.toml" "$here/python"

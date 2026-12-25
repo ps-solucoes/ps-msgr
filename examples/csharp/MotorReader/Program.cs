@@ -75,6 +75,8 @@ try
             continue;
         }
         CheckType(reader, info);
+        if (info.Attached)
+            continue; // never use this value: seen is unchanged, so Wait returns at once
         seen = info.Generation;
         Console.WriteLine(status);
         n++;
@@ -91,7 +93,9 @@ catch (Exception e) when (e is PsMsgrException or InvalidDataException)
 return 0;
 
 // Attached marks the first result from a newly attached channel file: at the first value, and again whenever
-// the writer recreated the channel. The bytes are only a MotorStatus if the payload type says so.
+// the writer recreated the channel. The bytes are only a MotorStatus if the payload type says so. That holds
+// for the next results, not for this one: the channel may have been recreated since it was read, and Describe
+// then gives the new type.
 static void CheckType(StateReader reader, StateInfo info)
 {
     if (info.Attached && reader.Describe() is { } desc && desc.PayloadType != MotorStatus.V1)

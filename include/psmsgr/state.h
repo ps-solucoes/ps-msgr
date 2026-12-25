@@ -25,7 +25,9 @@ enum {
 };
 
 enum {
-    PSMSGR_INFO_ATTACHED = 1u << 0, /* first result from a newly (re)attached file */
+    /* First result from a newly (re)attached file. Never use its value: check
+     * psmsgr_state_describe(), then read again (state-channel.md §6.1). */
+    PSMSGR_INFO_ATTACHED = 1u << 0,
 };
 
 typedef struct psmsgr_state_options {

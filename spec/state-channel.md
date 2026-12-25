@@ -140,8 +140,14 @@ open.
 
 - OFD locks rather than `flock`/POSIX locks: they conflict between two
   handles in the *same* process (POSIX locks don't), and the kernel releases
-  them when the process dies, so a crashed writer never leaves the channel
-  locked.
+  them when the last copy of the descriptor closes, at the latest when the
+  process dies. So a crashed writer doesn't leave the channel locked, unless
+  it had forked.
+- **Fork.** A child of `fork` has a copy of the descriptor until it execs
+  (`O_CLOEXEC`) or ends. If the parent closes the writer or dies before that,
+  the channel still counts as written: `writer_alive` reports 1, and opening
+  a writer fails with `PSMSGR_E_WRITER_EXISTS`. So a process MUST NOT fork a
+  child that doesn't exec while it has a writer open.
 - If the lock is already held, opening a writer fails with
   `PSMSGR_E_WRITER_EXISTS`.
 - **Identity check.** After acquiring the lock, the writer MUST verify that
@@ -324,9 +330,17 @@ To attach:
    Then remember `st_dev` and `st_ino`, and **close the descriptor**: an
    attached reader holds no file descriptors.
 4. Cache the const header fields. The first `read` / `peek` result from a
-   newly attached file carries `PSMSGR_INFO_ATTACHED` in `info.flags`, which
-   tells the caller to re-check `describe()` (capacity, `payload_type`).
+   newly attached file carries `PSMSGR_INFO_ATTACHED` in `info.flags`.
    `describe` and `wait` do not consume the flag.
+   - **The caller MUST NOT use the value of a result with the flag.** It
+     checks `describe()` (capacity, `payload_type`), discards the value and
+     reads again. It uses a value only from a result without the flag.
+   - The reason: `describe` follows a replacement too (6.2). If the file was
+     replaced after the read, `describe` gives the type of the new file, not
+     of the bytes that were read. The next result then carries the flag
+     again, so a result without it is always from the file described last.
+   - `PSMSGR_E_NODATA` from `describe` means that the file is gone and there
+     is no data yet, not that the type is wrong.
 5. If the file is already `RETIRED` (a replacement or `unlink` in progress,
    or an interrupted `unlink`), unmap it and try once more; if that file is
    retired too, stay unattached (`PSMSGR_E_NODATA`).
@@ -336,24 +350,27 @@ A missing file is `PSMSGR_E_NODATA`. Other `open` errors (e.g. `EACCES`, or
 
 ### 6.2 Retire check
 
-Before every `read` / `peek`: if `atomic_load(&hdr->state, acquire) &
-RETIRED`, unmap and attach again. This costs one load while attached, and
-needs no syscalls until a retire actually happens.
+Before every `read` / `peek` / `describe`, and in `wait`: if
+`atomic_load(&hdr->state, acquire) & RETIRED`, unmap and attach again. This
+costs one load while attached, and needs no syscalls until a retire actually
+happens.
 
 **Orphaned files.** `RETIRED` covers replacements made by the library. It
 does not cover a data file deleted behind the library's back, e.g. by `rm`
-or by systemd `RemoveIPC`. In that case the reader keeps a mapping of a
-dead file while a new writer creates a new one, and nothing in shared
-memory tells the reader. So readers also do an **identity check**: `stat`
-the path, compare `st_dev`/`st_ino` with the mapped file, and reattach if
-they differ (or go unattached if the path is gone). The check costs a
-syscall and runs only:
+or by systemd `RemoveIPC`, nor one replaced by a writer that was killed
+between the rename and the retire (5.2, steps 3 and 4). In those cases the
+reader keeps a mapping of a dead file while writers use a new one, and
+nothing in shared memory tells the reader. So readers also do an **identity
+check**: `stat` the path, compare `st_dev`/`st_ino` with the mapped file, and
+reattach if they differ (or go unattached if the path is gone). The check
+costs a syscall and runs only:
 
-- in every `writer_alive` call, which is what a poller calls anyway when it
-  sees data aging; and
+- in every `writer_alive` call; and
 - in `wait`, at least once per second of waiting (6.6).
 
-`read` and `peek` never do it.
+`read` and `peek` never do it. So a reader that only polls, without `wait`,
+MUST call `writer_alive` now and then, in any case when its data ages or it
+gets none: otherwise it can stay on the dead file for good.
 
 ### 6.3 Read
 
@@ -406,9 +423,10 @@ Same as the read loop, but it copies no payload and returns
 syscalls while attached. This is the primitive meant for controlling polling:
 
 - **Change detection:** compare `generation` with the last one consumed.
-- **Freshness:** `now_ns() - timestamp_ns` is the age of the latest value.
-  `now_ns()` MUST use `CLOCK_MONOTONIC` (on Windows, the clock of 9.6, where
-  the age is `now > ts ? now - ts : 0`), and the C API provides
+- **Freshness:** the age of the latest value is `now > ts ? now - ts : 0`,
+  with `now = now_ns()` and `ts = timestamp_ns`: both are unsigned, and on
+  Windows `ts` can be slightly ahead (9.6). `now_ns()` MUST use
+  `CLOCK_MONOTONIC` (on Windows, the clock of 9.6), and the C API provides
   `psmsgr_now_ns()` so that bindings use the same clock.
 - **Adaptive polling:** a reader that knows the writer's nominal period can
   sleep until `timestamp_ns + period` instead of polling blindly. For a

@@ -47,8 +47,10 @@ type WaitResult struct {
 	// Changed is true when the generation differs from lastGeneration, and
 	// false when the timeout passed.
 	Changed bool
-	// Generation is the generation when Changed: the lastGeneration for the
-	// next wait. 0 (no value) if the value was gone again by then.
+	// Generation is the generation when Changed, 0 (no value) if the value
+	// was gone again by then. For the next wait, pass the Info.Generation of
+	// the last value used: this one would skip a value that was discarded
+	// because it was Attached.
 	Generation uint32
 	Err        error
 }

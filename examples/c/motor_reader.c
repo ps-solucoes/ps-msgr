@@ -43,8 +43,10 @@ static int fail(int rc)
 
 /* PSMSGR_INFO_ATTACHED marks the first result from a newly attached channel
  * file: at the first value, and again whenever the writer recreated the
- * channel. The bytes are only a motor_status if the payload type says so. */
-static bool payload_ok(psmsgr_state_reader *r, const psmsgr_state_info *info)
+ * channel. The bytes are only a motor_status if the payload type says so.
+ * That holds for the next results, not for this one: the channel may have
+ * been recreated since it was read, and describe then gives the new type. */
+static bool type_ok(psmsgr_state_reader *r, const psmsgr_state_info *info)
 {
     psmsgr_state_desc desc;
     if ((info->flags & PSMSGR_INFO_ATTACHED) && psmsgr_state_describe(r, &desc) == PSMSGR_OK &&
@@ -53,11 +55,6 @@ static bool payload_ok(psmsgr_state_reader *r, const psmsgr_state_info *info)
                 "motor_reader: %s: payload type 0x%08" PRIx32
                 ", expected 0x%08x (MOTOR_STATUS_V1)\n",
                 MOTOR_CHANNEL, desc.payload_type, MOTOR_STATUS_V1);
-        return false;
-    }
-    if (info->length != sizeof(struct motor_status)) {
-        fprintf(stderr, "motor_reader: %s: payload of %" PRIu32 " bytes, expected %zu\n",
-                MOTOR_CHANNEL, info->length, sizeof(struct motor_status));
         return false;
     }
     return true;
@@ -112,13 +109,15 @@ int main(int argc, char **argv)
              * copying it; writer_alive tells a stalled writer from a dead one. */
             if (psmsgr_state_peek(r, &info) != PSMSGR_OK) {
                 puts("waiting for the writer");
-            } else if (!payload_ok(r, &info)) {
+            } else if (!type_ok(r, &info)) {
                 status = 1;
                 break;
             } else {
+                uint64_t now = psmsgr_now_ns();
+                uint64_t age = now > info.timestamp_ns ? now - info.timestamp_ns : 0;
                 printf("%s: last value %.1f s old\n",
                        psmsgr_state_writer_alive(r) == 1 ? "stale" : "writer gone",
-                       (double)(psmsgr_now_ns() - info.timestamp_ns) / 1e9);
+                       (double)age / 1e9);
             }
             continue;
         }
@@ -131,7 +130,7 @@ int main(int argc, char **argv)
 
         /* Copies the latest value straight into the struct: no torn values,
          * no allocation. TOOSMALL: a larger payload, nothing copied, but info
-         * is set, so payload_ok reports it. */
+         * is set. */
         struct motor_status s;
         rc = psmsgr_state_read(r, &s, sizeof s, &info);
         if (rc == PSMSGR_E_NODATA || rc == PSMSGR_E_BUSY)
@@ -140,7 +139,15 @@ int main(int argc, char **argv)
             status = fail(rc);
             break;
         }
-        if (!payload_ok(r, &info)) {
+        if (!type_ok(r, &info)) {
+            status = 1;
+            break;
+        }
+        if (info.flags & PSMSGR_INFO_ATTACHED)
+            continue; /* never use this value: seen is unchanged, so wait returns at once */
+        if (info.length != sizeof s) {
+            fprintf(stderr, "motor_reader: %s: payload of %" PRIu32 " bytes, expected %zu\n",
+                    MOTOR_CHANNEL, info.length, sizeof s);
             status = 1;
             break;
         }

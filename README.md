@@ -45,6 +45,12 @@ See [`spec/`](spec/README.md).
 | `examples/` | A writer and a reader in C, Python and C#, all on one channel ([how to run them](examples/README.md)) |
 | `docker/` | Build container and `run.sh` |
 
+**Before you use it**, read *Correct use*, a short list of rules that the
+library doesn't enforce, for your language:
+[C](spec/c-api.md#correct-use), [Python](bindings/python/README.md#correct-use),
+[C#](bindings/csharp/README.md#correct-use) or
+[Go](bindings/go/README.md#correct-use).
+
 ## Building
 
 All builds run in a Debian trixie container (`docker/build.Dockerfile`),

@@ -30,7 +30,8 @@ The rules that apply to all of them (Go differs where its section says so):
     binding calls `describe()`, resizes and retries (a few times, then
     `PSMSGR_E_BUSY`).
 - `PSMSGR_INFO_ATTACHED` is exposed as `StateInfo.attached` / `Attached`
-  (and on Python's `Snapshot`), so applications can re-check `payload_type`.
+  (and on Python's `Snapshot`), so that applications can check `payload_type`
+  and discard that value (state-channel.md §6.1, step 4).
   Like the C flag it is reported once per attach. If the result that
   carried it raises instead (`PSMSGR_E_TOOSMALL` from a read into a
   caller's buffer), the next result reports it.
@@ -735,8 +736,7 @@ var ErrClosed error
   with `SA_RESTART`, so it comes only from handlers installed by C code.
 - `WaitChan` is `Wait` for a `select`: it returns a channel (buffered, so
   nobody has to receive) that delivers one `WaitResult`, with `Wait`'s
-  arguments, results and errors, plus the generation that ended the wait
-  (the `lastGeneration` for the next one).
+  arguments, results and errors, plus the generation that ended the wait.
   - A timeout of 0 polls at once, in the call. Otherwise the reader goes
     into a waitset, with a `time.AfterFunc` for a positive timeout and a
     `context.AfterFunc` for `ctx`; either one takes it out
@@ -801,7 +801,7 @@ The library never looks at the payload. Some suggestions for applications:
   mirrored in `ctypes.Structure` / `[StructLayout]` / a Go struct.
 - Put a schema identifier in `payload_type`, e.g. a 16-bit schema ID in the
   upper half and a 16-bit schema version in the lower half. Readers check it with
-  `describe()` before trusting the bytes.
+  `describe()` as state-channel.md §6.1, step 4, says.
 - Variable or evolving data can use a self-describing encoding (MessagePack,
   CBOR, protobuf, FlatBuffers), with the size cost counted against
   `capacity`.

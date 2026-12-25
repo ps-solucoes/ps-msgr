@@ -41,8 +41,8 @@ public sealed class StateOptions
 /// <param name="Generation">Change token, never 0.</param>
 /// <param name="Length">Payload length in bytes.</param>
 /// <param name="TimestampNs">The library's clock at publish (<see cref="Clock.NowNs"/>).</param>
-/// <param name="Attached">First result since the reader (re)attached to a channel file:
-/// re-check <see cref="ChannelDesc.PayloadType"/> before trusting the bytes.</param>
+/// <param name="Attached">First result since the reader (re)attached to a channel file. Never
+/// use its value: check <see cref="ChannelDesc.PayloadType"/>, then read again.</param>
 public readonly record struct StateInfo(uint Generation, uint Length, ulong TimestampNs, bool Attached)
 {
     /// <summary>Time since the value was published; zero if its timestamp is ahead of

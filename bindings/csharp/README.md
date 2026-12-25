@@ -65,8 +65,12 @@ using (var r = StateReader.Open("motor"))
     {
         if (!r.TryRead(out MotorStatus status, out StateInfo info)) // copies straight into the struct
             continue;
-        if (info.Attached && r.Describe()?.PayloadType != MotorStatusV1)
-            throw new InvalidDataException("unexpected payload type");
+        if (info.Attached) // a new channel file: check its type, then read again
+        {
+            if (r.Describe() is { } desc && desc.PayloadType != MotorStatusV1)
+                throw new InvalidDataException("unexpected payload type");
+            continue;
+        }
         seen = info.Generation;
         Console.WriteLine($"{status.Sequence} {status.SpeedRpm}");
     }
@@ -109,24 +113,44 @@ publishing for the BeagleBone Black.
   blocking a thread per reader: one background thread per 127 waiting
   readers completes the tasks (libpsmsgr waitsets, Linux 5.16; on older
   kernels and on Windows each pending wait blocks a thread of its own, reused
-  by the next wait and ended after 10 s idle). Until the task completes, the reader
-  belongs to it: other calls throw `InvalidOperationException`, except
-  `Dispose`, which ends the wait with `ObjectDisposedException`. A value
-  that changed already gives a completed task, so a read/await loop does
-  not yield while the writer stays ahead: add `await Task.Yield()` where
-  other work must run in between.
+  by the next wait and ended after 10 s idle). A value that changed already
+  gives a completed task, so a read/await loop does not yield while the
+  writer stays ahead: add `await Task.Yield()` where other work must run in
+  between.
 - Channels live in `/dev/shm` unless `StateOptions.Directory` (or the
   `directory` argument) or `$PSMSGR_DIR` says otherwise. Windows has no
   default.
 - Errors throw `PsMsgrException` (an `IOException`); `Code` is the library's
   result code, `Errno` the system error for `PsMsgrError.Sys`. `Busy` is
   transient: retry.
-- Handles are `IDisposable` and not thread-safe: use one per thread. While one
-  thread is in `Wait`, other calls on that reader throw
-  `InvalidOperationException`. The exception is `Dispose`, which another thread may call at any time: a call
-  in progress returns its result or throws `ObjectDisposedException` (a
-  `Wait` within 100 ms). Only a `WriteScope.Buffer` must not be in use when
-  its writer is disposed.
+
+## Correct use
+
+- **Never use the value of a result with `Attached` set.** It is the first one
+  from a new channel file. Check `Describe()`'s `PayloadType`, discard the
+  value and read again, as above. `null` from `Describe()` means no data yet,
+  not a wrong type ([why](../../spec/state-channel.md#61-attach-lazy)).
+- **A reader that only polls** (`TryRead`, `Read` or `TryPeek`, never a wait)
+  reads `IsWriterAlive` now and then, in any case when the value ages
+  (`info.Age`) or there is none. Otherwise it can stay for good on a channel
+  file that was deleted or replaced
+  ([why](../../spec/state-channel.md#62-retire-check)).
+- **Don't fork while a writer is open** (Linux). A child that doesn't exec keeps
+  the writer lock until it ends, even if the parent disposes the writer or dies
+  ([why](../../spec/state-channel.md#4-writer-exclusivity)). `Process.Start` is
+  fine; only native code can get this wrong.
+- **To stop a wait, end it, then dispose the reader.** Cancel its token, then
+  await the task or join the thread: `WaitAsync` and `Wait` end with
+  `OperationCanceledException`, unless the result came first.
+- **Use one handle per thread.** While a thread is in `Wait` or `IsWriterAlive`,
+  or a `WaitAsync` is pending, any other call on that reader but `Dispose`
+  throws `InvalidOperationException`. This is not a lock: a read already in
+  progress when another thread's wait starts isn't noticed, and can crash the
+  process.
+- **Any thread may `Dispose` a reader or a writer at any time.** A call in
+  progress returns its result or throws `ObjectDisposedException`, a wait within
+  100 ms. Only a `WriteScope.Buffer` must not be in use when its writer is
+  disposed.
 
 ## Windows
 

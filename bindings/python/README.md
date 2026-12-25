@@ -72,8 +72,11 @@ with StateReader("motor") as r:
         info = r.read_into(memoryview(status))  # copies straight into the struct
         if info is None:
             continue
-        if info.attached and r.describe().payload_type != MOTOR_STATUS_V1:
-            raise RuntimeError("unexpected payload type")
+        if info.attached:  # a new channel file: check its type, then read again
+            desc = r.describe()
+            if desc is not None and desc.payload_type != MOTOR_STATUS_V1:
+                raise RuntimeError("unexpected payload type")
+            continue
         seen = info.generation
         print(status.sequence, status.speed_rpm)
 ```
@@ -96,22 +99,44 @@ that tells a stale writer from a dead one, and Ctrl-C.
 - `await r.wait_async(seen, timeout=0.5)` is `wait()` for `asyncio`. One
   daemon thread waits for up to 127 readers (on Windows and on kernels before
   5.16, a thread per wait instead, reused by the next wait and ended after
-  10 s idle), so many readers need no thread each.
-  To stop a wait, cancel its task, await it, then close the reader. Until the
-  wait ends, `close()` is the only other call allowed on the reader. Starting,
-  cancelling or closing a wait can block the loop while that thread scans its
-  readers (attaching channels).
+  10 s idle), so many readers need no thread each. Starting, cancelling or
+  closing a wait can block the loop while that thread scans its readers
+  (attaching channels).
 - Channels live in `/dev/shm` unless `directory=` or `$PSMSGR_DIR` says
   otherwise. Windows has no default.
 - Errors raise `PsMsgrError` (an `OSError`) or one of its subclasses; `code`
   is the library's result code.
-- Handles are not thread-safe: use one per thread. While one thread is in
-  `wait()`, other calls on that reader raise `RuntimeError`. The exception:
-  closing a reader from another thread stops its `wait()` with `ValueError` at
-  the end of the current slice, after about 100 ms at most. A change or a
-  timeout in that slice may still be the result.
-- A signal handler must not use the reader its own thread is waiting on, nor
-  close it: `close()` can deadlock there. To stop the wait, raise from the
+
+## Correct use
+
+- **Never use the value of a result with `attached` set.** It is the first one
+  from a new channel file. Check `describe().payload_type`, discard the value
+  and read again, as above. `None` from `describe()` means no data yet, not a
+  wrong type ([why](../../spec/state-channel.md#61-attach-lazy)).
+- **A reader that only polls** (`read()`, `read_into()` or `peek()`, never a
+  wait) calls `writer_alive()` now and then, in any case when the value ages
+  (`info.age_ns`) or there is none. Otherwise it can stay for good on a channel
+  file that was deleted or replaced
+  ([why](../../spec/state-channel.md#62-retire-check)).
+- **Don't fork while a writer is open** (Linux). The child keeps the writer
+  lock until it ends, even if the parent closes the writer or dies
+  ([why](../../spec/state-channel.md#4-writer-exclusivity)). Start the children
+  first, or use `multiprocessing`'s `spawn` or `forkserver`: its default is
+  `fork` up to Python 3.13. `subprocess` is fine.
+- **To stop a wait, end it, then close the reader.** `wait_async()`: cancel its
+  task and await it. `wait()`: give it a timeout, check a flag between waits,
+  and join the thread.
+- **Use one handle per thread.** While a thread is in `wait()` or
+  `writer_alive()`, or a `wait_async()` is pending, any other call on that
+  reader but `close()` raises `RuntimeError`. This is not a lock: a `read()`
+  already in progress when another thread's wait starts isn't noticed, and can
+  crash the process.
+- **Any thread may `close()` a reader or a writer at any time.** A call in
+  progress returns its result or raises `ValueError`, a `wait()` within about
+  100 ms. (On a free-threaded Python, not during `publish()`, a read, `peek()`
+  or `describe()`.)
+- **A signal handler must not use the reader its own thread is waiting on, nor
+  close it:** `close()` can deadlock there. To stop the wait, raise from the
   handler, or set a flag and check it between waits with a timeout. Close the
   reader after the wait.
 

@@ -47,8 +47,8 @@ class StateInfo:
     length: int
     timestamp_ns: int
     attached: bool
-    """First result since the reader (re)attached to a channel file: re-check
-    ``describe().payload_type`` before trusting the bytes."""
+    """First result since the reader (re)attached to a channel file. Never use
+    its value: check ``describe().payload_type``, then read again."""
 
     @property
     def age_ns(self) -> int:

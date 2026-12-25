@@ -137,10 +137,15 @@ for {
 	if !ok {
 		continue
 	}
-	if info.Attached {
-		if desc, _, err := r.Describe(); err != nil || desc.PayloadType != MotorStatusV1 {
+	if info.Attached { // a new channel file: check its type, then read again
+		desc, ok, err := r.Describe()
+		if err != nil {
+			return err
+		}
+		if ok && desc.PayloadType != MotorStatusV1 {
 			return errors.New("unexpected payload type")
 		}
+		continue
 	}
 	seen = info.Generation
 	fmt.Println(s.Sequence, s.SpeedRpm)
@@ -166,13 +171,10 @@ for {
 - `Wait` takes a `context.Context`, and `psmsgr.NoTimeout` waits until a
   change or the end of the context. Any other negative timeout is `ErrInval`.
 - `WaitChan` is the same wait for a `select`: it returns at once, and its
-  channel delivers one `WaitResult` (`Changed`, the `Generation` to wait
-  from next, or `Err`). Until then the reader belongs to the wait, and
-  other calls on it fail with `ErrState`: cancel the context (then receive)
-  to take it back, or `Close` it. The waits share one goroutine per 127
-  readers (a libpsmsgr waitset), which ends after 10 s without waits;
-  without waitsets (Windows, Linux < 5.16, qemu-user) each wait gets a
-  goroutine of its own.
+  channel delivers one `WaitResult` (`Changed` and the `Generation`, or
+  `Err`). The waits share one goroutine per 127 readers (a libpsmsgr
+  waitset), which ends after 10 s without waits; without waitsets (Windows,
+  Linux < 5.16, qemu-user) each wait gets a goroutine of its own.
 
   ```go
   var ch <-chan psmsgr.WaitResult // the wait in progress, if any
@@ -186,7 +188,7 @@ for {
           if res.Err != nil {
               return res.Err
           }
-          seen = res.Generation // then read
+          // Read as above: only a value without Attached moves seen.
       case cmd := <-commands:
           handle(cmd) // the wait goes on: r fails with ErrState here
       }
@@ -199,16 +201,36 @@ for {
   the system error for `ErrSys`, one of package `syscall`'s values on
   Windows too (`syscall.EACCES`). `errors.Is(err, psmsgr.ErrWriterExists)`
   and `errors.Is(err, fs.ErrNotExist)` work. `ErrBusy` is transient: retry.
-- Handles are not safe for concurrent use: use one per goroutine. While one
-  goroutine is in `Wait`, other calls on that reader fail with `ErrState`. The
-  exception: another goroutine may `Close` one at any time. The call in
-  progress ends normally, except that a `Wait` stops with `ErrClosed` within
-  100 ms and a `PublishFunc` publishes nothing; later calls return
-  `ErrClosed`. A handle that is garbage collected without `Close` is closed
-  then.
 - The hot path (`Publish`, `PublishValue`, `PublishFunc`, `Read` into a
   reused buffer, `ReadValue`, `Peek`) allocates nothing; the tests check
   it. Each call is one cgo call.
+
+## Correct use
+
+- **Never use the value of a result with `Attached` set.** It is the first one
+  from a new channel file. Check `Describe`'s `PayloadType`, discard the value
+  and read again, as above. `ok == false` from `Describe` means no data yet,
+  not a wrong type ([why](../../spec/state-channel.md#61-attach-lazy)).
+- **A reader that only polls** (`Read`, `ReadValue` or `Peek`, never a wait)
+  calls `WriterAlive` now and then, in any case when the value ages
+  (`info.Age()`) or there is none. Otherwise it can stay for good on a channel
+  file that was deleted or replaced
+  ([why](../../spec/state-channel.md#62-retire-check)).
+- **Don't fork while a writer is open** (Linux). A child that doesn't exec keeps
+  the writer lock until it ends, even if the parent closes the writer or dies
+  ([why](../../spec/state-channel.md#4-writer-exclusivity)). `os/exec` is fine;
+  only C code can get this wrong.
+- **To stop a wait, end it, then close the reader.** Cancel its context, then
+  receive from `WaitChan`'s channel, or let the goroutine in `Wait` return:
+  both give `ctx.Err()`, unless the result came first.
+- **Use one handle per goroutine.** While a goroutine is in `Wait` or
+  `WriterAlive`, or a `WaitChan` is pending, any other call on that reader but
+  `Close` fails with `ErrState`. Other calls take turns, but only one of the
+  goroutines gets the result with `Attached`.
+- **Any goroutine may `Close` a reader or a writer at any time.** The call in
+  progress ends normally, except that a wait ends with `ErrClosed` within
+  100 ms, and a `PublishFunc` publishes nothing. Later calls return `ErrClosed`.
+  A handle that is garbage collected without `Close` is closed then.
 
 ## For the BeagleBone Black
 
