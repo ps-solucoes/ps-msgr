@@ -7,6 +7,15 @@ as described in [`spec/README.md`](spec/README.md).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-26
+
+The Python and Go bindings now also run on Windows, and the three bindings
+return errors where some mistakes used to crash the process: `ps_msgr`
+(Python) 1.3.0, `PsMsgr` (C#) 1.3.0 and `psmsgr` (Go) `bindings/go/v1.3.0`,
+the first Go release since 1.1.0. Library 1.3.0 has no change from 1.2.0 in
+its code, its functions or the channel format. All three bindings still need
+`libpsmsgr` 1.1 or a later 1.x.
+
 ### Added
 
 - `ps_msgr` (Python) on Windows 11 24H2 and later and Windows Server 2025,
@@ -17,6 +26,15 @@ as described in [`spec/README.md`](spec/README.md).
   with a MinGW compiler for the UCRT, against the release's
   `psmsgr-<version>-win-x64.zip`: linked to `psmsgr-1.dll`, or statically with
   `psmsgr_static`. Each pending `WaitChan` uses a thread there.
+- *Correct use*, a section in `spec/c-api.md` and in each binding's README:
+  the rules that the library doesn't enforce. Among them: a reader that only
+  polls must call `writer_alive` now and then, or it can stay on a deleted
+  channel file for good; a process must not fork a child that doesn't exec
+  while it has a writer open; and after a waitset event or a `WaitChan`
+  result, wait again from the generation of the last value used, not from the
+  event's.
+- `abi/`: `abidw` snapshots of the 1.3.0 public ABI for amd64, arm64 and
+  armhf; `abidiff` reports no change from 1.2.0.
 
 ### Changed
 
@@ -31,13 +49,13 @@ as described in [`spec/README.md`](spec/README.md).
   indefinitely.
 - `ps_msgr`, `PsMsgr` and `psmsgr` (Go): while one thread is in `wait` or
   `writer_alive`, every other call on that reader except closing it fails with
-  `RuntimeError`, `InvalidOperationException` or `ErrState`, as it did during
-  an asynchronous wait. Before, both used the reader at once, which could end
+  `RuntimeError`, `InvalidOperationException` or `ErrState`, as during an
+  asynchronous wait. Before, both used the reader at once, which could end
   the process with a SIGSEGV. In Python this includes a signal handler that
   calls `peek()` or `read()` on the reader its own thread is waiting on, which
   worked before.
-- `ps_msgr`, `PsMsgr` and `psmsgr` (Go) on Windows: opening and `unlink`
-  without a channel directory say so, instead of "invalid argument".
+- `PsMsgr` on Windows: `Open` and `Channel.Unlink` without a channel directory
+  say so, instead of "invalid argument".
 
 ### Fixed
 
@@ -53,10 +71,10 @@ as described in [`spec/README.md`](spec/README.md).
   result or raises `ValueError`.
 - `ps_msgr`: an exception from a signal handler (Ctrl-C, or `sys.exit()` on
   `SIGTERM`) during `wait_async` no longer crashes the process once the reader
-  is closed, nor makes the cancelled wait hang without waitsets (Windows).
-  During `wait` or `writer_alive`, it no longer keeps a later `close()` from
-  closing the handle. While a writer or a reader is opened, it no longer leaves
-  the handle open and the writer lock held.
+  is closed, nor makes the cancelled wait hang without waitsets (Linux before
+  5.16). During `wait` or `writer_alive`, it no longer keeps a later `close()`
+  from closing the handle. While a writer or a reader is opened, it no longer
+  leaves the handle open and the writer lock held.
 - `psmsgr` (Go): the `psmsgr_static` build with Go 1.26 and later, which refuse
   its former linker flag.
 - `psmsgr` (Go): `Info.Age` is 0, not negative, for a timestamp ahead of the
@@ -77,6 +95,13 @@ as described in [`spec/README.md`](spec/README.md).
   reader or a writer no longer crashes the process. The call returns its
   result or throws `ObjectDisposedException`.
 - `PsMsgr`: `TryRead<T>` with a large struct no longer overflows the stack.
+
+### On-target measurements
+
+None for this release: since 1.2.0, nothing in the library changed but its
+version number and a comment in a header. The figures of 1.2.0, measured on a
+BeagleBone Green, stand
+([`bench/results/2026-12-22-bbg-9dde5b4/`](bench/results/2026-12-22-bbg-9dde5b4/)).
 
 ## [1.2.0] - 2026-12-22
 

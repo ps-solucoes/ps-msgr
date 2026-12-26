@@ -14,13 +14,13 @@ writer to many readers through a shared-memory file in `/dev/shm`:
   (waitset, Linux 5.16).
 - Readers can start before the writer.
 
-Status: the C library with state channels, `psmsgr-dump`, `psmsgr-bench`,
-the Python binding and the C# binding are implemented and tested by CI in the
-build container (x86-64, arm64, and armhf under qemu). Releases ship `.deb`
-packages for amd64, arm64 and armhf (Debian trixie). The C library,
-`psmsgr-dump` and the C#, Python and Go bindings also run on Windows (11 24H2
-and later, Server 2025, x64); releases ship a zip, and the C# package and the
-Python wheel for Windows carry the DLL.
+Status: the C library with state channels, `psmsgr-dump`, `psmsgr-bench` and
+the Python, C# and Go bindings are implemented and tested by CI in the build
+container (x86-64 and arm64; the library and the Go binding also on armhf
+under qemu). Releases ship `.deb` packages for amd64, arm64 and armhf (Debian
+trixie). All but `psmsgr-bench` also run on Windows (11 24H2 and later, Server
+2025, x64), tested by CI on Server 2025; releases ship a zip, and the C#
+package and the Python wheel for Windows carry the DLL.
 On a BeagleBone Black (1.0.0) and a BeagleBone Green (1.2.0), the C library
 passed the torture test and was benchmarked
 ([`bench/results/2026-09-25-bbb-adea019/`](bench/results/2026-09-25-bbb-adea019/),
@@ -28,8 +28,7 @@ passed the torture test and was benchmarked
 On the Black, the bindings, the interop suite and the examples ran, with one
 timing-sensitive interop test failing
 ([`bench/results/2026-09-24-bbb-bindings-ebc2ba0/`](bench/results/2026-09-24-bbb-bindings-ebc2ba0/REPORT.md)).
-The Go binding is tested in the build container (x86-64, and linux/arm
-under qemu) and passed its tests on the board
+The Go binding passed its tests there too
 ([`bench/results/2026-09-25-bbb-go-803cba5/`](bench/results/2026-09-25-bbb-go-803cba5/REPORT.md)).
 See [`spec/`](spec/README.md).
 
