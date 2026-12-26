@@ -17,7 +17,9 @@ from ps_msgr import ChannelBusyError, PsMsgrError, StateInfo, StateReader
 def check_type(reader: StateReader, info: StateInfo) -> None:
     """info.attached marks the first result from a newly attached channel file:
     at the first value, and again whenever the writer recreated the channel. The
-    bytes are only a MotorStatus if the payload type says so."""
+    bytes are only a MotorStatus if the payload type says so. That holds for the
+    next results, not for this one: the channel may have been recreated since it was
+    read, and describe() then gives the new type."""
     desc = reader.describe() if info.attached else None
     if desc is not None and desc.payload_type != MOTOR_STATUS_V1:
         sys.exit(
@@ -68,6 +70,8 @@ def main() -> None:
             if info is None:
                 continue
             check_type(reader, info)
+            if info.attached:
+                continue  # never use this value: seen is unchanged, so wait() returns at once
             if info.length != ctypes.sizeof(status):
                 sys.exit(f"motor_reader: {MOTOR_CHANNEL}: payload of {info.length} bytes")
             seen = info.generation

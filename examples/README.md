@@ -31,8 +31,9 @@ exists. It blocks in `wait`, then reads the latest value straight into the
 struct (C `psmsgr_state_read`, Python `read_into(memoryview(status))`, C#
 `TryRead<MotorStatus>`) and prints it, in the writer's format. The first
 value from a newly attached channel file carries the *attached* flag; the
-reader then checks the payload type with `describe` and refuses anything
-but `MOTOR_STATUS_V1`. When `wait` times out (`--timeout` ms, default 300:
+reader then checks the payload type with `describe`, refuses anything
+but `MOTOR_STATUS_V1`, and reads again without using that value
+([why](../spec/state-channel.md#61-attach-lazy)). When `wait` times out (`--timeout` ms, default 300:
 three periods at 10 Hz), it prints the age of the last value (`peek`) and
 whether the writer is `stale` (alive but silent) or `writer gone`
 (`writer_alive`), and keeps waiting. It exits on Ctrl-C or after `--count`
@@ -108,7 +109,7 @@ publishes the C# examples with Native AOT. It then runs every writer
 against every reader, each reader started before its writer, and checks
 that the reader prints values exactly as the writer sent them; checks
 `writer gone` and `stale`; checks that every reader refuses a channel with
-another payload type; and runs ruff and `dotnet format`. CI runs it in the
+another payload type, also one recreated while it runs; and runs ruff and `dotnet format`. CI runs it in the
 interop job.
 
 ## On the BeagleBone Black

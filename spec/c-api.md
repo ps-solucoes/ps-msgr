@@ -129,7 +129,9 @@ typedef struct psmsgr_state_options {
 } psmsgr_state_options;
 
 enum {
-    PSMSGR_INFO_ATTACHED = 1u << 0,  /* first result from a newly (re)attached file */
+    /* First result from a newly (re)attached file. Never use its value: check
+     * psmsgr_state_describe(), then read again (state-channel.md §6.1). */
+    PSMSGR_INFO_ATTACHED = 1u << 0,
 };
 
 /* Result of read/peek. */
@@ -309,10 +311,11 @@ int  psmsgr_waitset_wait(psmsgr_waitset *ws, int32_t timeout_ms,
 void psmsgr_waitset_wake(psmsgr_waitset *ws);
 ```
 
-- A registration is one-shot: to keep following a reader, add it again with
-  the event's `generation`. A reported reader is not touched by the set
-  again, so the caller may read or close it while the waiting thread goes
-  on.
+- A registration is one-shot: to keep following a reader, read it and add it
+  again with the generation of the last value used. The event's `generation`
+  would skip a value that was discarded for its `PSMSGR_INFO_ATTACHED`. A
+  reported reader is not touched by the set again, so the caller may read or
+  close it while the waiting thread goes on.
 - A cancellation that races a report: `remove` returns `NODATA` and the
   event is the answer.
 - `wake` is how another thread stops the waiting one: set a flag, `wake`,
@@ -350,21 +353,63 @@ if (psmsgr_state_writer_open("motor", &o, &w) != PSMSGR_OK) { /* ... */ }
 struct motor_status s = current_status();
 psmsgr_state_publish(w, &s, sizeof s, NULL);
 
-/* reader: consume only changes, detect a stale producer */
+/* reader: polls, uses only changes, detects a stale or dead writer */
 psmsgr_state_reader *r;
 psmsgr_state_reader_open("motor", NULL, &r);
 uint32_t seen = 0;
 for (;;) {
-    psmsgr_state_info i;
-    if (psmsgr_state_peek(r, &i) == PSMSGR_OK) {
-        if (psmsgr_now_ns() - i.timestamp_ns > 100000000ull) { /* >100 ms old */ }
-        if (i.generation != seen &&
-            psmsgr_state_read(r, &s, sizeof s, &i) == PSMSGR_OK)
-            seen = i.generation;               /* use s */
+    psmsgr_state_info i = { 0 };
+    int rc = psmsgr_state_read(r, &s, sizeof s, &i);
+    if (i.flags & PSMSGR_INFO_ATTACHED) {      /* a new file: check its type, read again */
+        psmsgr_state_desc d;
+        if (psmsgr_state_describe(r, &d) == PSMSGR_OK && d.payload_type != MOTOR_STATUS_V1)
+            break;                             /* not a motor_status: report it */
+        continue;
     }
+    if (rc == PSMSGR_OK && i.generation != seen) {
+        seen = i.generation;
+        /* use s */
+    }
+
+    uint64_t now = psmsgr_now_ns();
+    uint64_t age = now > i.timestamp_ns ? now - i.timestamp_ns : 0;
+    /* Over 100 ms old, or no value: this also finds a file that replaced ours. */
+    if (age > 100000000u && psmsgr_state_writer_alive(r) == 0) { /* no writer */ }
     /* sleep, or: psmsgr_state_wait(r, seen, 500); */
 }
 ```
+
+## Correct use
+
+The library doesn't guard against these mistakes. The bindings' READMEs have
+the same list for [Python](../bindings/python/README.md#correct-use),
+[C#](../bindings/csharp/README.md#correct-use) and
+[Go](../bindings/go/README.md#correct-use).
+
+- **Never use the value of a result with `PSMSGR_INFO_ATTACHED`.** It is the
+  first one from a new channel file. Check `payload_type` with
+  `psmsgr_state_describe`, discard the value and read again, as above.
+  The flag comes once: if `peek` or a `TOOSMALL` result gets it, check there.
+  `NODATA` from `describe` means no data yet, not a wrong type
+  ([why](state-channel.md#61-attach-lazy)).
+- **A reader that only polls** (`read` or `peek`, never `wait`) calls
+  `psmsgr_state_writer_alive` now and then, in any case when its data ages or
+  it gets none. Otherwise it can stay for good on a channel file that was
+  deleted or replaced ([why](state-channel.md#62-retire-check)).
+- **Don't fork while a writer is open** (Linux). A child that doesn't exec
+  keeps the writer lock until it ends, even if the parent closes the writer
+  or dies ([why](state-channel.md#4-writer-exclusivity)). Start the children
+  first.
+- **To stop a wait, end it, then close the reader.** Wait with a timeout,
+  check a flag in between, and join the thread. For a waitset: set the flag,
+  `psmsgr_waitset_wake`, join, close the set, then its readers.
+- **Use one handle per thread.** Two threads in calls on one handle, a wait
+  included, can crash the process. Only a waitset's `add`, `remove` and `wake`
+  may be called from any thread.
+- **Close a handle only when no other thread is in a call on it:** closing
+  frees it at once. Only the bindings let any thread close at any time.
+- **Compare before you subtract** to get an age, as above: on Windows a
+  timestamp can be slightly ahead of `psmsgr_now_ns()`.
 
 ## Tools
 

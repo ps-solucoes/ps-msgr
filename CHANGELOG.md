@@ -20,6 +20,12 @@ as described in [`spec/README.md`](spec/README.md).
 
 ### Changed
 
+- The rule for checking the payload type, in the documentation and the
+  examples: never use the value of a result with the attached flag. Check
+  `describe` on it, discard the value and read again
+  (`spec/state-channel.md`, 6.1). The old rule, to use the value after the
+  check, could accept bytes of a channel file with the type of the one that
+  replaced it.
 - `psmsgr` (Go): `Wait` and `WaitChan` fail with `ErrInval` for a negative
   timeout other than `NoTimeout`; before, any negative one waited
   indefinitely.

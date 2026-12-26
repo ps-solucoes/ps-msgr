@@ -34,7 +34,8 @@ type Info struct {
 	Length      uint32 // payload length in bytes
 	TimestampNs uint64 // the library's clock at publish (NowNs)
 	// Attached is set on the first result from a newly (re)attached channel
-	// file: the time to check ChannelDesc.PayloadType with Describe.
+	// file. Never use its value: check ChannelDesc.PayloadType with Describe,
+	// then read again.
 	Attached bool
 }
 

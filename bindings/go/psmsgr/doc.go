@@ -15,7 +15,7 @@
 //	for {
 //		changed, err := r.Wait(ctx, seen, 500*time.Millisecond)
 //		info, ok, err := psmsgr.ReadValue(r, &status)
-//		...
+//		... // info.Attached: check r.Describe(), then read again
 //	}
 //
 // The package links libpsmsgr (-lpsmsgr, from the libpsmsgr-dev package,

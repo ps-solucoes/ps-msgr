@@ -493,7 +493,8 @@ works with any reader. `examples/check.sh [build-dir]` (default
   printed values must be ones the writer printed, in order;
 - checks that each reader started after its writer exited reports its last
   value and `writer gone`, reports a live but silent writer as `stale`, and
-  refuses a channel with another payload type (written by `interop_helper`);
+  refuses a channel with another payload type (written by `interop_helper`),
+  also when it is recreated with that type while the reader runs;
   and that a writer replaces that channel (`RECREATE`);
 - runs `ruff check` and `ruff format --check` on `examples/python` with the
   binding's settings (`bindings/python/pyproject.toml`), and
