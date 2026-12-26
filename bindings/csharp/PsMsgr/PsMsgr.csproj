@@ -7,7 +7,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
     <PackageId>PsMsgr</PackageId>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <Authors>PS Soluções</Authors>
     <Description>P/Invoke binding of libpsmsgr: inter-process state exchange over shared memory. Includes the library for Windows x64 (.NET 10 and later); on Linux it needs libpsmsgr.so.1 installed.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>

@@ -151,7 +151,7 @@ Python. Download `ps_msgr-<version>-py3-none-win_amd64.whl` from the
 the C library, `psmsgr-1.dll`, and needs nothing else. In PowerShell:
 
 ```powershell
-python -m venv .venv
+py -m venv .venv  # python -m venv .venv if there is no py
 .venv\Scripts\pip install ps_msgr-x.y.z-py3-none-win_amd64.whl
 ```
 
